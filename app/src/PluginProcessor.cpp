@@ -49,6 +49,8 @@ MetalidimProcessor::MetalidimProcessor()
 }
 
 MetalidimProcessor::~MetalidimProcessor() {
+    alive->store(false);
+    kitLoader.removeAllJobs(true, 10000);
     stopTimer();
     state.removeChangeListener(this);
 }
@@ -58,9 +60,10 @@ bool MetalidimProcessor::isBusesLayoutSupported(const BusesLayout& l) const {
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-void MetalidimProcessor::prepareToPlay(double sr, int) {
+void MetalidimProcessor::prepareToPlay(double sr, int maxBlock) {
     sampleRate = sr;
-    synth.prepare(sr);
+    synth.prepare(sr, juce::jmax(1, maxBlock));
+    sampler.prepare(sr);
     lastEnd = -1;
 }
 
@@ -79,6 +82,46 @@ void MetalidimProcessor::play(Tick from) {
 void MetalidimProcessor::audition(Articulation a, int velocity) {
     const auto scope = auditionFifo.write(1);
     if (scope.blockSize1 > 0) auditionQueue[static_cast<size_t>(scope.startIndex1)] = {static_cast<int>(a), velocity};
+}
+
+void MetalidimProcessor::previewTrigger(Articulation a, int velocity, int offset) {
+    if (useSampleKit.load() && sampler.canPlay(a)) sampler.trigger(a, velocity, offset);
+    else if (!useSampleKit.load() || fillGapsWithSynth.load()) synth.trigger(a, velocity, offset);
+    else sampler.trigger(a, velocity, offset);  // still lets chokes reach sampled cymbals
+}
+
+void MetalidimProcessor::loadSampleKit(const SampleKitDef& def, const juce::File& file) {
+    kitDef = def;
+    kitFile = file;
+    const int gen = ++kitGeneration;
+    kitStatus = "Loading " + juce::String(def.name) + "...";
+    if (onKitLoaded) onKitLoaded();
+    auto flag = alive;
+    auto previous = sampler.kit();
+    kitLoader.addJob([this, def, gen, flag, previous] {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        auto loaded = loadKit(def, formats, previous);
+        juce::MessageManager::callAsync([this, loaded, gen, flag] {
+            if (!flag->load() || gen != kitGeneration) return;  // processor gone or a newer load started
+            sampler.setKit(loaded);
+            const int samples = loaded->def.sampleCount() - loaded->missing.size();
+            kitStatus = juce::String(loaded->def.name) + ": " + juce::String(samples) + " samples, " +
+                        juce::String(static_cast<double>(loaded->bytes) / 1048576.0, 1) + " MB";
+            if (!loaded->missing.isEmpty()) kitStatus << " (" << loaded->missing.size() << " missing)";
+            if (onKitLoaded) onKitLoaded();
+        });
+    });
+}
+
+void MetalidimProcessor::clearSampleKit() {
+    kitDef = SampleKitDef{};
+    kitFile = juce::File();
+    ++kitGeneration;
+    sampler.setKit(nullptr);
+    useSampleKit = false;
+    kitStatus = "Built-in kit";
+    if (onKitLoaded) onKitLoaded();
 }
 
 void MetalidimProcessor::stop() {
@@ -110,6 +153,7 @@ bool MetalidimProcessor::pullParamsIntoSettings() {
 }
 
 void MetalidimProcessor::timerCallback() {
+    sampler.takeRetired();  // old sample kits are freed here, not on the audio thread
     bool changed = false;
     if (!pushingParams && pullParamsIntoSettings()) changed = true;  // host automation
     // Follow the host's tempo and meter so physical limits and humanization match the DAW.
@@ -144,7 +188,7 @@ void MetalidimProcessor::emitRange(const PlaybackData& pd, Tick a, Tick b, int s
         auto& cnt = activeNotes[static_cast<size_t>(e.note)];
         if (e.velocity > 0) {
             if (midiOut.load()) out.addEvent(juce::MidiMessage::noteOn(ch, e.note, static_cast<juce::uint8>(e.velocity)), clamped);
-            if (previewKit.load()) synth.trigger(e.art, e.velocity, clamped);
+            if (previewKit.load()) previewTrigger(e.art, e.velocity, clamped);
             ++cnt;
         } else if (cnt > 0) {
             if (midiOut.load()) out.addEvent(juce::MidiMessage::noteOff(ch, e.note), clamped);
@@ -156,6 +200,7 @@ void MetalidimProcessor::emitRange(const PlaybackData& pd, Tick a, Tick b, int s
 void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
+    sampler.beginBlock();
     buffer.clear();
     juce::MidiBuffer out;
     auto pd = std::atomic_load(&playback);
@@ -174,7 +219,7 @@ void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     }
     hostPlaying = hostRolling;
 
-    if (pendingStop.exchange(false)) { allNotesOff(out, 0); synth.reset(); lastEnd = -1; }
+    if (pendingStop.exchange(false)) { allNotesOff(out, 0); synth.reset(); sampler.reset(); lastEnd = -1; }
     const int64_t start = pendingStart.exchange(-1);
     if (start >= 0) { allNotesOff(out, 0); internalPos = static_cast<double>(start); lastEnd = -1; }
 
@@ -239,7 +284,7 @@ void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
                     out.addEvent(juce::MidiMessage::noteOn(ch, note, static_cast<juce::uint8>(vel)), 0);
                     auditionOff[static_cast<size_t>(note)] = static_cast<int>(sampleRate * 0.1);
                 }
-                synth.trigger(art, vel, 0);
+                previewTrigger(art, vel, 0);
             }
         };
         handle(scope.startIndex1, scope.blockSize1);
@@ -258,13 +303,27 @@ void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         const auto msg = m.getMessage();
         if (msg.isNoteOn() && previewKit.load()) {
             const int ai = pd ? pd->articulationOf[static_cast<size_t>(msg.getNoteNumber())] : -1;
-            if (ai >= 0) synth.trigger(static_cast<Articulation>(ai), msg.getVelocity(), m.samplePosition);
+            if (ai >= 0) previewTrigger(static_cast<Articulation>(ai), msg.getVelocity(), m.samplePosition);
         }
     }
     midi.swapWith(out);
     if (previewKit.load()) {
-        synth.gain = params.getRawParameterValue("previewVolume")->load();
+        const float vol = params.getRawParameterValue("previewVolume")->load();
+        synth.gain = vol;
+        synth.roomAmount = roomAmount.load();
+        sampler.gain = vol;
         synth.render(buffer, 0, n);
+        sampler.render(buffer, 0, n);
+        // Output safety: a smooth limiter so a full kit (plus room) can never clip the host.
+        for (int c = 0; c < buffer.getNumChannels(); ++c) {
+            float* d = buffer.getWritePointer(c);
+            for (int k = 0; k < n; ++k) {
+                const float x = d[k];
+                const float ax = std::abs(x);
+                // Linear up to -3 dBFS, then a soft knee approaching 1.0.
+                if (ax > 0.707f) d[k] = std::copysign(0.707f + 0.293f * std::tanh((ax - 0.707f) / 0.293f), x);
+            }
+        }
     }
 }
 
@@ -280,6 +339,13 @@ void MetalidimProcessor::getStateInformation(juce::MemoryBlock& dest) {
     j["loop"] = loopSelection.load();
     j["followHost"] = followHost.load();
     j["previewKit"] = previewKit.load();
+    j["useSampleKit"] = useSampleKit.load();
+    j["fillGaps"] = fillGapsWithSynth.load();
+    j["room"] = static_cast<double>(roomAmount.load());
+    if (hasSampleKit()) {
+        j["sampleKit"] = kitDef.toJson();  // absolute paths: the samples stay where they are
+        j["sampleKitFile"] = kitFile.getFullPathName().toStdString();
+    }
     j["midiOut"] = midiOut.load();
     j["syncTempo"] = syncTempoFromHost.load();
     Json mute = Json::array(), solo = Json::array();
@@ -307,6 +373,14 @@ void MetalidimProcessor::setStateInformation(const void* data, int size) {
         loopSelection = j["loop"].boolean(false);
         followHost = j["followHost"].boolean(true);
         previewKit = j["previewKit"].boolean(true);
+        fillGapsWithSynth = j["fillGaps"].boolean(true);
+        roomAmount = static_cast<float>(j["room"].number(0.18));
+        if (j.has("sampleKit")) {
+            loadSampleKit(SampleKitDef::fromJson(j["sampleKit"]), juce::File(juce::String(j["sampleKitFile"].string())));
+            useSampleKit = j["useSampleKit"].boolean(false);
+        } else {
+            clearSampleKit();
+        }
         midiOut = j["midiOut"].boolean(true);
         syncTempoFromHost = j["syncTempo"].boolean(true);
         state.muted.fill(false);

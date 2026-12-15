@@ -4,6 +4,7 @@ add_executable(metalidim_unit_tests
   test_mapping_midi.cpp
   test_project.cpp
   test_editing.cpp
+  test_samplekit.cpp
 )
 target_link_libraries(metalidim_unit_tests PRIVATE metalidim_engine)
 target_include_directories(metalidim_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)

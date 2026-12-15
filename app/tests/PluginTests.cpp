@@ -4,10 +4,15 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_extra/juce_gui_extra.h>
 
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <set>
 
+#include "../src/KitEditor.h"
 #include "../src/PluginProcessor.h"
 #include "metalidim/Midi.h"
+#include "metalidim/Project.h"
 
 using namespace mdm;
 
@@ -38,13 +43,45 @@ Collected run(MetalidimProcessor& p, double seconds, double sr, int block, FakeH
     for (int b = 0; b < blocks; ++b) {
         juce::MidiBuffer midi;
         if (host) p.setPlayHead(host);
-        p.processBlock(buf, midi);
+        (midi.clear(), p.processBlock(buf, midi));
         for (const auto m : midi)
             if (m.getMessage().isNoteOn()) c.ons.push_back({(b * block + m.samplePosition) / sr, m.getMessage().getNoteNumber()});
         c.peak = std::max(c.peak, static_cast<double>(buf.getMagnitude(0, block)));
         if (host) host->ppq += block / sr * host->bpm / 60.0;
     }
     return c;
+}
+
+// Writes a mono 48 kHz WAV filled with a constant value (an easy fingerprint to detect in the output).
+void writeDc(const juce::File& f, float value, int samples = 4800) {
+    f.getParentDirectory().createDirectory();
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(f), 48000, 1, 24, {}, 0));
+    juce::AudioBuffer<float> b(1, samples);
+    for (int i = 0; i < samples; ++i) b.setSample(0, i, value);
+    w->writeFromAudioSampleBuffer(b, 0, samples);
+}
+
+// Triggers one articulation through the processor and returns the first output sample value.
+float hitValue(MetalidimProcessor& p, Articulation a, int vel, double sr, int block) {
+    (void)sr;
+    juce::AudioBuffer<float> buf(2, block);
+    juce::MidiBuffer midi;
+    (midi.clear(), p.processBlock(buf, midi));  // flush previous voices' choke state
+    p.audition(a, vel);
+    (midi.clear(), p.processBlock(buf, midi));
+    const float v = buf.getSample(0, 0);
+    for (int i = 0; i < 20; ++i) (midi.clear(), p.processBlock(buf, midi));  // let the hit finish before the next one
+    return v;
+}
+
+bool waitForKit(MetalidimProcessor& p) {
+    for (int i = 0; i < 200; ++i) {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        if (!p.sampleKitStatus().startsWith("Loading")) return true;
+    }
+    return false;
 }
 }  // namespace
 
@@ -182,6 +219,144 @@ int main(int argc, char** argv) {
                "plugin generation is identical to the shared engine");
     }
 
+
+    // 7. Built-in kit: every drum sounds, decays, and stays numerically sane.
+    {
+        MetalidimProcessor p;
+        p.prepareToPlay(sr, block);
+        p.followHost = false;
+        bool allSound = true, allDecay = true, sane = true;
+        for (int i = 0; i < kArticulationCount; ++i) {
+            const auto a = static_cast<Articulation>(i);
+            if (a == Articulation::Crash1Choke || a == Articulation::Crash2Choke) continue;
+            p.audition(a, 120);
+            juce::AudioBuffer<float> buf(2, block);
+            double first = 0, late = 0;
+            for (int b = 0; b < 400; ++b) {  // 4 seconds
+                juce::MidiBuffer midi;
+                (midi.clear(), p.processBlock(buf, midi));
+                for (int c = 0; c < 2; ++c)
+                    for (int k = 0; k < block; ++k) if (!std::isfinite(buf.getSample(c, k))) sane = false;
+                const double mag = buf.getMagnitude(0, block);
+                if (b < 10) first = std::max(first, mag);
+                if (b > 380) late = std::max(late, mag);
+                if (mag > 4.0) sane = false;
+            }
+            if (first < 0.01) { allSound = false; std::cout << "   silent: " << articulationName(a) << "\n"; }
+            // Cymbals ring for several seconds; drums must be gone.
+            const bool cymbal = groupOf(a) == TrackGroup::Cymbals;
+            if (late > first * (cymbal ? 0.25 : 0.05)) { allDecay = false; std::cout << "   no decay: " << articulationName(a) << "\n"; }
+        }
+        EXPECT(allSound, "every built-in drum makes sound");
+        EXPECT(allDecay, "every built-in drum decays");
+        EXPECT(sane, "built-in kit output is finite and bounded");
+        // Closing the hi-hat chokes an open hat (fresh processor, no room tail).
+    }
+    {
+        MetalidimProcessor p;
+        p.prepareToPlay(sr, block);
+        p.roomAmount = 0;
+        p.audition(Articulation::HiHatOpen, 120);
+        juce::AudioBuffer<float> buf(2, block);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 5; ++b) (midi.clear(), p.processBlock(buf, midi));
+        p.previewKit = true;
+        p.audition(Articulation::HiHatPedal, 1);
+        for (int b = 0; b < 8; ++b) (midi.clear(), p.processBlock(buf, midi));
+        double tail = 0;
+        for (int b = 0; b < 10; ++b) { (midi.clear(), p.processBlock(buf, midi)); tail = std::max(tail, static_cast<double>(buf.getMagnitude(0, block))); }
+        EXPECT(tail < 0.01, "closed hat chokes the open hat (tail " << tail << ")");
+    }
+
+    // 8. Sample kits: folder import, velocity layers, round robins, gap filling, missing files, state.
+    {
+        auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("metalidim-kit-test");
+        dir.deleteRecursively();
+        writeDc(dir.getChildFile("Kick/Kick_v1.wav"), 0.10f);
+        writeDc(dir.getChildFile("Kick/Kick_v2.wav"), 0.50f);
+        writeDc(dir.getChildFile("Snare Center rr1.wav"), 0.21f);
+        writeDc(dir.getChildFile("Snare Center rr2.wav"), 0.22f);
+        writeDc(dir.getChildFile("Snare Center rr3.wav"), 0.23f);
+        writeDc(dir.getChildFile("HH Closed.wav"), 0.30f);
+        writeDc(dir.getChildFile("Guitar riff.wav"), 0.9f);
+        MetalidimProcessor p;
+        p.prepareToPlay(sr, block);
+        p.followHost = false;
+        p.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
+        juce::String rep;
+        EXPECT(KitEditor::importFolder(p, dir, rep), "folder import: " << rep);
+        EXPECT(waitForKit(p), "kit loads in the background");
+        EXPECT(p.useSampleKit.load(), "imported kit becomes the active sound");
+        EXPECT(rep.contains("Guitar riff"), "unrecognised files are reported");
+        p.roomAmount = 0;
+        // Velocity layers: soft hit plays v1, hard hit plays v2 (single-layer scaling within a layer).
+        const float soft = hitValue(p, Articulation::Kick, 20, sr, block);
+        const float hard = hitValue(p, Articulation::Kick, 127, sr, block);
+        // Two layers: 1-63 and 64-127. At the top of a layer the sample plays at (velHi/127)^0.35.
+        const float softExpected = 0.10f * std::pow(63.0f / 127.0f, 0.35f) * (0.62f + 0.38f * 19.0f / 62.0f);
+        EXPECT(std::abs(soft - softExpected) < 0.005f, "soft kick plays the soft layer (" << soft << " vs " << softExpected << ")");
+        EXPECT(std::abs(hard - 0.50f) < 0.005f, "hard kick plays the hard layer (" << hard << ")");
+        // Round robins: never the same sample twice in a row, all of them used.
+        std::set<int> used;
+        int prev = -1;
+        bool repeated = false;
+        for (int i = 0; i < 30; ++i) {
+            const float v = hitValue(p, Articulation::SnareCenter, 127, sr, block);
+            const int id = static_cast<int>(std::lround(v * 100.0f));
+            if (id == prev) repeated = true;
+            prev = id;
+            used.insert(id);
+        }
+        EXPECT(!repeated, "round robin never repeats the same sample");
+        EXPECT(used.size() == 3, "all round robins are used (" << used.size() << ")");
+        // Ghost notes fall back to the snare samples; toms (no samples) use the built-in kit.
+        const float ghost = hitValue(p, Articulation::SnareGhost, 127, sr, block);
+        EXPECT(ghost > 0.2f && ghost < 0.24f, "snare ghost falls back to the snare samples");
+        p.fillGapsWithSynth = true;
+        juce::AudioBuffer<float> buf(2, block);
+        juce::MidiBuffer midi;
+        p.audition(Articulation::FloorTom1, 127);
+        double tom = 0;
+        for (int b = 0; b < 5; ++b) { (midi.clear(), p.processBlock(buf, midi)); tom = std::max(tom, static_cast<double>(buf.getMagnitude(0, block))); }
+        EXPECT(tom > 0.01, "drums without samples are filled by the built-in kit");
+        // Mix: +6 dB gain on the hi-hat doubles it.
+        auto def = p.sampleKitDef();
+        def[Articulation::HiHatClosed].gainDb = 6.0206;
+        p.loadSampleKit(def);
+        waitForKit(p);
+        p.stop();  // silence the ringing tom before measuring
+        (midi.clear(), p.processBlock(buf, midi));
+        const float hat = hitValue(p, Articulation::HiHatClosed, 127, sr, block);
+        EXPECT(std::abs(hat - 0.60f) < 0.02f, "per-drum gain applies (" << hat << ")");
+        // Saved with the project and restored (e.g. reopening a DAW session).
+        juce::MemoryBlock mb;
+        p.getStateInformation(mb);
+        MetalidimProcessor q;
+        q.prepareToPlay(sr, block);
+        q.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
+        q.setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
+        waitForKit(q);
+        q.roomAmount = 0;
+        EXPECT(q.useSampleKit.load() && q.hasSampleKit(), "sample kit restored from state");
+        const float restored = hitValue(q, Articulation::Kick, 127, sr, block);
+        EXPECT(std::abs(restored - 0.50f) < 0.005f, "restored kit plays the same samples (" << restored << ")");
+        // A missing sample file is reported and does not break playback.
+        def[Articulation::Tom1].layers.push_back({1, 127, {dir.getChildFile("deleted.wav").getFullPathName().toStdString()}});
+        p.loadSampleKit(def);
+        waitForKit(p);
+        EXPECT(p.sampleKitStatus().contains("missing"), "missing samples are reported: " << p.sampleKitStatus());
+        // Saving a kit file and opening it again (relative paths).
+        auto kitFile = dir.getChildFile("Test.mdmkit");
+        saveTextFile(kitFile.getFullPathName().toStdString(), def.toJson(dir.getFullPathName().toStdString()).dump(2));
+        juce::String err;
+        MetalidimProcessor r;
+        r.prepareToPlay(sr, block);
+        EXPECT(KitEditor::openKitFile(r, kitFile, err), "kit file opens " << err);
+        waitForKit(r);
+        EXPECT(r.sampleKitDef().sampleCount() == def.sampleCount(), "kit file round trip");
+        dir.deleteRecursively();
+    }
+
     // 6. UI snapshot with a generated song (also exercises every editor component).
     {
         MetalidimProcessor p;
@@ -197,6 +372,88 @@ int main(int argc, char** argv) {
         juce::FileOutputStream fos(out);
         if (fos.openedOk()) { fos.setPosition(0); fos.truncate(); juce::PNGImageFormat().writeImageToStream(img, fos); }
         EXPECT(img.isValid() && img.getWidth() == 1440, "editor renders");
+        // Kit editor with an imported kit.
+        auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("metalidim-kit-ui");
+        for (auto n : {"Kick/Kick_v1.wav", "Kick/Kick_v2.wav", "Snare/Snare Center rr1.wav", "Snare/Snare Center rr2.wav", "Snare/Snare Rim.wav",
+                       "Cymbals/HH Closed.wav", "Cymbals/HH Open.wav", "Cymbals/Ride.wav", "Cymbals/Crash 1.wav", "Cymbals/China.wav",
+                       "Toms/Tom 1.wav", "Toms/Tom 2.wav", "Toms/Floor Tom 1.wav"})
+            writeDc(dir.getChildFile(n), 0.2f, 480);
+        juce::String rep;
+        KitEditor::importFolder(p, dir, rep);
+        waitForKit(p);
+        KitEditor ke(p);
+        ke.setSize(980, 720);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+        auto kimg = ke.createComponentSnapshot(ke.getLocalBounds());
+        juce::FileOutputStream kfo(out.getSiblingFile("metalidim_kit_editor.png"));
+        if (kfo.openedOk()) { kfo.setPosition(0); kfo.truncate(); juce::PNGImageFormat().writeImageToStream(kimg, kfo); }
+        EXPECT(kimg.isValid(), "kit editor renders");
+        dir.deleteRecursively();
+    }
+
+    // Optional: render a demo of the built-in kit (METALIDIM_RENDER=path.wav).
+    if (const char* out = std::getenv("METALIDIM_RENDER")) {
+        MetalidimProcessor p;
+        auto& st = p.state.song.settings;
+        st.genre = Genre::Death;
+        st.bpm = 190;
+        st.seed = 21;
+        st.skill = SkillLevel::Professional;
+        p.state.song = Generator::autoArrange(st, 0);
+        // Intro → verse → chorus → breakdown → ending, shortened for a demo.
+        Song demo;
+        demo.settings = st;
+        for (auto t : {SectionType::Intro, SectionType::Verse, SectionType::Chorus, SectionType::Breakdown, SectionType::Ending})
+            demo.addSection(t, t == SectionType::Ending ? 1 : 4);
+        demo.sections[1].params.groove = GrooveStyle::Blast;
+        demo.sections[1].params.blast = BlastStyle::Traditional;
+        demo.sections[2].params.groove = GrooveStyle::DoubleBass;
+        demo.sections[2].params.kick = KickPattern::Straight16;
+        demo.sections[3].params.groove = GrooveStyle::Breakdown;
+        Generator::generateAll(demo);
+        p.state.song = demo;
+        p.rebuildPlayback();
+        p.prepareToPlay(sr, block);
+        p.followHost = false;
+        p.params.getParameter("previewVolume")->setValueNotifyingHost(0.55f);
+        p.play(0);
+        const double secs = demo.durationSeconds() + 2.5;
+        juce::AudioBuffer<float> all(2, static_cast<int>(secs * sr));
+        juce::AudioBuffer<float> buf(2, block);
+        for (int pos = 0; pos + block <= all.getNumSamples(); pos += block) {
+            juce::MidiBuffer midi;
+            p.processBlock(buf, midi);
+            for (int c = 0; c < 2; ++c) all.copyFrom(c, pos, buf, c, 0, block);
+        }
+        const float peak = all.getMagnitude(0, all.getNumSamples());
+        if (peak > 0.98f) all.applyGain(0.98f / peak);
+        juce::File f(out);
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(f), sr, 2, 24, {}, 0));
+        w->writeFromAudioSampleBuffer(all, 0, all.getNumSamples());
+        std::cout << "rendered " << f.getFullPathName() << " (" << secs << " s, peak " << peak << ")\n";
+    }
+
+    if (std::getenv("METALIDIM_LEVELS")) {
+        for (int i = 0; i < kArticulationCount; ++i) {
+            const auto a = static_cast<Articulation>(i);
+            MetalidimProcessor p;
+            p.prepareToPlay(sr, block);
+            p.roomAmount = 0;
+            p.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
+            p.audition(a, 110);
+            juce::AudioBuffer<float> buf(2, block);
+            double peak = 0, energy = 0;
+            for (int b = 0; b < 30; ++b) {
+                juce::MidiBuffer midi;
+                p.processBlock(buf, midi);
+                peak = std::max(peak, static_cast<double>(buf.getMagnitude(0, block)));
+                for (int k = 0; k < block; ++k) energy += buf.getSample(0, k) * buf.getSample(0, k);
+            }
+            std::cout << "LEVEL " << articulationName(a) << " peak " << juce::Decibels::gainToDecibels(peak) << " dB, rms300ms "
+                      << juce::Decibels::gainToDecibels(std::sqrt(energy / (30.0 * block))) << " dB\n";
+        }
     }
 
     std::cout << (failures ? "FAILED: " : "ALL PASSED: ") << failures << " failure(s)\n";

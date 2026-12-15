@@ -17,6 +17,7 @@ add_library(metalidim_engine STATIC
   src/Project.cpp
   src/Analysis.cpp
   src/Editing.cpp
+  src/SampleKit.cpp
 )
 target_include_directories(metalidim_engine PUBLIC include PRIVATE src)
 target_compile_features(metalidim_engine PUBLIC cxx_std_17)

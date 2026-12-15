@@ -8,6 +8,7 @@
 
 #include "AppState.h"
 #include "DrumSynth.h"
+#include "KitPlayer.h"
 #include "Playback.h"
 
 class MetalidimProcessor : public juce::AudioProcessor, private juce::ChangeListener, private juce::Timer {
@@ -43,7 +44,19 @@ public:
     std::atomic<bool> internalPlaying{false};
     std::atomic<bool> loopSelection{false};
     std::atomic<bool> followHost{true};
-    std::atomic<bool> previewKit{true};
+    std::atomic<bool> previewKit{true};      // audio preview on/off
+    std::atomic<bool> useSampleKit{false};   // false = built-in synth kit, true = the loaded sample kit
+    std::atomic<bool> fillGapsWithSynth{true};
+    std::atomic<float> roomAmount{0.18f};
+
+    // Sample kits (message thread).
+    void loadSampleKit(const mdm::SampleKitDef& def, const juce::File& file = {});
+    void clearSampleKit();
+    const mdm::SampleKitDef& sampleKitDef() const { return kitDef; }
+    juce::File sampleKitFile() const { return kitFile; }
+    bool hasSampleKit() const { return kitDef.sampleCount() > 0; }
+    juce::String sampleKitStatus() const { return kitStatus; }
+    std::function<void()> onKitLoaded;  // UI refresh hook (message thread)
     std::atomic<bool> midiOut{true};
     std::atomic<bool> syncTempoFromHost{true};
     void play(mdm::Tick from);
@@ -69,6 +82,14 @@ private:
 
     std::shared_ptr<const PlaybackData> playback;  // accessed with std::atomic_load/store
     DrumSynth synth;
+    KitPlayer sampler;
+    mdm::SampleKitDef kitDef;
+    juce::File kitFile;
+    juce::String kitStatus = "Built-in kit";
+    juce::ThreadPool kitLoader{1};
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    int kitGeneration = 0;
+    void previewTrigger(mdm::Articulation a, int velocity, int offset);
     double sampleRate = 44100;
     double internalPos = 0;   // fractional ticks: no drift from rounding per block
     mdm::Tick lastEnd = -1;

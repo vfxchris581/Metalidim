@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+- Rebuilt built-in kit: modal synthesis (pitch-swept kick with beater click, tuned snare shell modes + snare wires, rimshot/ghost/cross-stick, inharmonic toms), metallic hi-hats, partial-cloud cymbals, chokes, room ambience, measured mix balance, output safety limiter.
+- Sample kits: import a folder auto-mapped by file name, drag-and-drop samples per drum, velocity layers, round robins, gain/pan/tune/decay, FLAC/WAV/AIFF, `.mdmkit` files, saved in DAW state.
+
 ## 0.1.0
 - Shared generation engine: 16 genres, 13 groove styles, 10 blast styles, 12 double-bass patterns, 13 fill styles, auto arrangement, 11 variation operations, physical drummer model with 4 skill levels, humanization.
 - Drum maps: Superior Drummer 3, SSD5, RS Drums (Monarch), General MIDI. Editable, with import/export.

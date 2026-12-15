@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 
+#include "KitEditor.h"
 #include "MappingEditor.h"
 #include "metalidim/Analysis.h"
 #include "metalidim/Midi.h"
@@ -11,7 +12,7 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
     setLookAndFeel(&sharedLnf->lnf);
     for (juce::Component* c : std::initializer_list<juce::Component*>{&controls, &timeline, &grid, &inspector, &exportBar, &projectBtn, &playBtn,
                                                                      &stopBtn, &undoBtn, &redoBtn, &mapBtn, &loopBtn, &hostBtn, &kitBtn,
-                                                                     &midiBtn, &mapBox, &kitVolume, &hostInfo, &titleLabel})
+                                                                     &midiBtn, &mapBox, &kitVolume, &hostInfo, &titleLabel, &kitBox, &kitEditBtn, &mapLabel})
         addAndMakeVisible(c);
     titleLabel.setText("METALIDIM", juce::dontSendNotification);
     titleLabel.setFont(juce::FontOptions(20.0f, juce::Font::bold));
@@ -39,7 +40,38 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
     hostBtn.setVisible(!proc.isStandalone());
     kitBtn.setToggleState(proc.previewKit.load(), juce::dontSendNotification);
     kitBtn.onClick = [this] { proc.previewKit = kitBtn.getToggleState(); };
-    kitBtn.setTooltip("Built-in synthesized preview kit (audio output). Use MIDI out to drive your drum library.");
+    kitBtn.setButtonText("Sound");
+    kitBtn.setTooltip("Play drums through Metalidim's audio output (built-in kit or your sample kit). Use MIDI out to drive a drum library.");
+    kitBox.setTooltip("Which drums Metalidim plays: the built-in kit or one of your sample kits");
+    kitBox.onChange = [this] {
+        const int id = kitBox.getSelectedId();
+        if (id == 1) { proc.useSampleKit = false; }
+        else if (id == 2) { proc.useSampleKit = proc.hasSampleKit(); }
+        else if (id >= 100 && id - 100 < kitFiles.size()) {
+            juce::String err;
+            if (!KitEditor::openKitFile(proc, kitFiles[id - 100], err))
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Open kit", err);
+        } else if (id == 3) {
+            chooser = std::make_unique<juce::FileChooser>("Choose a folder of drum samples", juce::File());
+            chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& fc) {
+                if (fc.getResult() == juce::File()) { refreshKitBox(); return; }
+                juce::String rep;
+                const bool ok = KitEditor::importFolder(proc, fc.getResult(), rep);
+                juce::AlertWindow::showMessageBoxAsync(ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
+                                                       "Import samples", rep + (ok ? "\n\nOpen Kit... to adjust, test and save the kit." : ""));
+                refreshKitBox();
+            });
+            return;
+        } else if (id == 4) {
+            openKitEditor();
+        }
+        refreshKitBox();
+    };
+    kitEditBtn.setTooltip("Sample kit editor: assign samples, velocity layers, gain/pan/tune/decay");
+    kitEditBtn.onClick = [this] { openKitEditor(); };
+    proc.onKitLoaded = [this] { refreshKitBox(); };
+    mapLabel.setColour(juce::Label::textColourId, theme::textDim);
+    mapLabel.setFont(juce::FontOptions(12.0f));
     midiBtn.setToggleState(proc.midiOut.load(), juce::dontSendNotification);
     midiBtn.onClick = [this] { proc.midiOut = midiBtn.getToggleState(); };
     kitVolume.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -54,6 +86,7 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
     timeline.onSeek = [this](Tick t) { proc.play(t); };
 
     refreshMapBox();
+    refreshKitBox();
     proc.state.addChangeListener(this);
     setResizable(true, true);
     setResizeLimits(1100, 680, 3000, 2000);
@@ -62,8 +95,10 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
 }
 
 MetalidimEditor::~MetalidimEditor() {
+    proc.onKitLoaded = nullptr;
     proc.state.removeChangeListener(this);
     if (mapWindow) delete mapWindow.getComponent();
+    if (kitWindow) delete kitWindow.getComponent();
     setLookAndFeel(nullptr);
 }
 
@@ -80,6 +115,36 @@ void MetalidimEditor::refreshMapBox() {
         mapBox.addItem(juce::String(proc.state.map.name) + " (project)", static_cast<int>(maps.size()));
         mapBox.setSelectedItemIndex(static_cast<int>(maps.size()) - 1, juce::dontSendNotification);
     }
+}
+
+void MetalidimEditor::refreshKitBox() {
+    kitFiles = KitEditor::userKits();
+    kitBox.clear(juce::dontSendNotification);
+    kitBox.addItem("Built-in kit", 1);
+    if (proc.hasSampleKit()) kitBox.addItem("Sample kit: " + juce::String(proc.sampleKitDef().name), 2);
+    if (!kitFiles.isEmpty()) {
+        kitBox.addSeparator();
+        kitBox.addSectionHeading("My kits");
+        for (int i = 0; i < kitFiles.size(); ++i) kitBox.addItem(kitFiles[i].getFileNameWithoutExtension(), 100 + i);
+    }
+    kitBox.addSeparator();
+    kitBox.addItem("Import sample folder...", 3);
+    kitBox.addItem("Open kit editor...", 4);
+    kitBox.setSelectedId(proc.useSampleKit.load() && proc.hasSampleKit() ? 2 : 1, juce::dontSendNotification);
+    kitBox.setTooltip(proc.sampleKitStatus());
+}
+
+void MetalidimEditor::openKitEditor() {
+    if (kitWindow) { kitWindow->toFront(true); return; }
+    juce::DialogWindow::LaunchOptions o;
+    o.dialogTitle = "Sample Kit";
+    o.content.setOwned(new KitEditor(proc));
+    o.componentToCentreAround = this;
+    o.dialogBackgroundColour = theme::panel;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    kitWindow = o.launchAsync();
 }
 
 void MetalidimEditor::changeListenerCallback(juce::ChangeBroadcaster*) {
@@ -117,6 +182,10 @@ void MetalidimEditor::paint(juce::Graphics& g) {
     g.fillRect(0, 0, getWidth(), 44);
     g.setColour(theme::outline);
     g.fillRect(0, 44, getWidth(), 1);
+    g.setColour(theme::panel);
+    g.fillRect(0, getHeight() - 42, 330, 42);
+    g.setColour(theme::outline);
+    g.fillRect(0, getHeight() - 42, 330, 1);
     auto& st = proc.state;
     juce::String t = st.projectFile.existsAsFile() ? st.projectFile.getFileNameWithoutExtension() : juce::String(st.song.title);
     if (st.dirty) t << " *";
@@ -139,14 +208,21 @@ void MetalidimEditor::resized() {
     place(stopBtn, 56);
     place(loopBtn, 100);
     if (hostBtn.isVisible()) place(hostBtn, 100);
-    place(kitBtn, 90);
-    place(kitVolume, 56);
+    place(kitBtn, 72);
+    place(kitBox, 170);
+    place(kitEditBtn, 50);
+    place(kitVolume, 60);
     place(midiBtn, 76);
-    place(mapBox, 170);
-    place(mapBtn, 80);
     hostInfo.setBounds(top);
 
-    exportBar.setBounds(r.removeFromBottom(42));
+    // Bottom bar: MIDI map (affects MIDI out, drag and export) + export controls.
+    auto bottom = r.removeFromBottom(42);
+    auto mapArea = bottom.removeFromLeft(330).reduced(8, 7);
+    mapLabel.setBounds(mapArea.removeFromLeft(62));
+    mapBtn.setBounds(mapArea.removeFromRight(74));
+    mapArea.removeFromRight(6);
+    mapBox.setBounds(mapArea);
+    exportBar.setBounds(bottom);
     controls.setBounds(r.removeFromLeft(300));
     inspector.setBounds(r.removeFromRight(290));
     timeline.setBounds(r.removeFromTop(96));

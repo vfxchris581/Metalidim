@@ -45,6 +45,8 @@ target_sources(Metalidim PRIVATE
   src/MappingEditor.cpp
   src/ExportBar.cpp
   src/DrumSynth.cpp
+  src/KitPlayer.cpp
+  src/KitEditor.cpp
   src/Playback.cpp)
 
 target_compile_definitions(Metalidim PUBLIC
@@ -52,7 +54,7 @@ target_compile_definitions(Metalidim PUBLIC
   JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_DISPLAY_SPLASH_SCREEN=0
-  JUCE_USE_FLAC=0
+  JUCE_USE_FLAC=1
   JUCE_USE_OGGVORBIS=0
   JUCE_MODAL_LOOPS_PERMITTED=1)
 
