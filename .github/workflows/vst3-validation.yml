@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-latest
+            os: macos-15-intel
             pluginval: pluginval_macOS.zip
           - name: Windows
             os: windows-latest
@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: juce-8.0.4-${{ runner.os }}
+          key: juce-8.0.4-${{ runner.os }}-${{ runner.arch }}
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_APP=ON -DMETALIDIM_BUILD_TESTS=OFF
       - name: Build
