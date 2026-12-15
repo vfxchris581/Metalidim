@@ -47,7 +47,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_APP=ON -DMETALIDIM_BUILD_TESTS=OFF
       - name: Build
-        run: cmake --build build --config Release --parallel --target Metalidim_VST3 MetalidimStudio
+        run: cmake --build build --config Release --parallel 4 --target Metalidim_VST3 MetalidimStudio
       - name: Locate artefacts
         id: art
         shell: bash

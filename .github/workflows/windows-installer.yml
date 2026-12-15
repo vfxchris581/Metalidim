@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_APP=ON -DMETALIDIM_BUILD_TESTS=ON "-DMETALIDIM_ASIO_SDK=$ASIO_SDK"
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4
       - name: Check ASIO is compiled in
         shell: bash
         run: grep -lq "JUCE_ASIO=1" build/app/MetalidimStudio*.vcxproj || (echo "::error::ASIO is not enabled in the build" && exit 1)
