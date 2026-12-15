@@ -12,7 +12,7 @@ const char* kVarNames[] = {"Variation", "Heavier", "Faster", "Technical", "More 
 SectionInspector::SectionInspector(AppState& appState) : state(appState) {
     title.setFont(juce::FontOptions(16.0f, juce::Font::bold));
     summary.setFont(juce::FontOptions(12.0f));
-    summary.setColour(juce::Label::textColourId, theme::accent2);
+    summary.setColour(juce::Label::textColourId, theme::accent.brighter(0.25f));
     report.setFont(juce::FontOptions(11.0f));
     report.setColour(juce::Label::textColourId, theme::textDim);
     for (auto* c : {&title, &summary, &report}) addAndMakeVisible(c);
@@ -174,7 +174,7 @@ void SectionInspector::refresh() {
 }
 
 void SectionInspector::paint(juce::Graphics& g) {
-    g.fillAll(theme::panel);
+    g.fillAll(theme::glassPanel);
     g.setColour(theme::outline);
     g.fillRect(0, 0, 1, getHeight());
 }

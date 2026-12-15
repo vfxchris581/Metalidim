@@ -41,21 +41,11 @@ float DrumSynth::Svf::lp(float x) {
 void DrumSynth::prepare(double sampleRate, int maxBlock) {
     sr = sampleRate > 0 ? sampleRate : 44100;
     for (auto& v : voices) { v.partials.reserve(40); v.active = false; }
-    room.setSampleRate(sr);
-    juce::Reverb::Parameters p;
-    p.roomSize = 0.32f;
-    p.damping = 0.55f;
-    p.wetLevel = 1.0f;
-    p.dryLevel = 0.0f;
-    p.width = 0.9f;
-    room.setParameters(p);
-    room.reset();
-    wet.setSize(2, juce::jmax(1, maxBlock), false, true, false);
+    juce::ignoreUnused(maxBlock);
 }
 
 void DrumSynth::reset() {
     for (auto& v : voices) v.active = false;
-    room.reset();
 }
 
 void DrumSynth::choke(mdm::KitPiece piece, Articulation except) {
@@ -315,15 +305,13 @@ float DrumSynth::tick(Voice& v) {
     return out;
 }
 
-void DrumSynth::render(juce::AudioBuffer<float>& buffer, int start, int num) {
-    const int chans = buffer.getNumChannels();
-    if (chans == 0 || num <= 0) return;
-    if (wet.getNumSamples() < num) wet.setSize(2, num, false, false, true);  // only if the host exceeds the prepared size
-    wet.clear(0, num);
-    float* L = wet.getWritePointer(0);
-    float* R = wet.getWritePointer(1);
+void DrumSynth::render(mix::DrumMixer& mixer, int num) {
+    if (num <= 0) return;
     for (auto& v : voices) {
         if (!v.active) continue;
+        auto& bus = mixer.bus(mix::stripOf(v.art));
+        float* L = bus.getWritePointer(0);
+        float* R = bus.getWritePointer(1);
         const float gl = std::sqrt(1.0f - v.pan), gr = std::sqrt(v.pan);
         for (int i = 0; i < num && v.active; ++i) {
             if (v.delay > 0) { --v.delay; continue; }
@@ -331,12 +319,5 @@ void DrumSynth::render(juce::AudioBuffer<float>& buffer, int start, int num) {
             L[i] += x * gl;
             R[i] += x * gr;
         }
-    }
-    // Room: add a little ambience on top of the dry kit.
-    for (int ch = 0; ch < juce::jmin(chans, 2); ++ch) buffer.addFrom(ch, start, wet, ch, 0, num);
-    if (chans == 1) buffer.addFrom(0, start, wet, 1, 0, num);
-    if (roomAmount > 0) {
-        room.processStereo(L, R, num);
-        for (int ch = 0; ch < juce::jmin(chans, 2); ++ch) buffer.addFrom(ch, start, wet, ch, 0, num, roomAmount);
     }
 }

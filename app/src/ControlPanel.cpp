@@ -229,7 +229,7 @@ void ControlPanel::refresh() {
     refreshing = false;
 }
 
-void ControlPanel::paint(juce::Graphics& g) { g.fillAll(theme::panel); }
+void ControlPanel::paint(juce::Graphics& g) { g.fillAll(theme::glassPanel); }
 
 void ControlPanel::resized() {
     viewport.setBounds(getLocalBounds());

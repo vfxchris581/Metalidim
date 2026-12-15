@@ -116,7 +116,7 @@ bool ExportBar::writeMidi(const juce::File& f, juce::String& error) const {
 }
 
 void ExportBar::paint(juce::Graphics& g) {
-    g.fillAll(theme::panel);
+    g.fillAll(theme::glassPanel);
     g.setColour(theme::outline);
     g.fillRect(0, 0, getWidth(), 1);
 }

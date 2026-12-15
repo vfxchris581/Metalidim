@@ -40,7 +40,7 @@ int Timeline::indexAt(juce::Point<float> p) const {
 }
 
 void Timeline::paint(juce::Graphics& g) {
-    g.fillAll(theme::panel);
+    g.fillAll(theme::glassPanel);
     const auto& song = state.song;
     if (song.sections.empty()) {
         g.setColour(theme::textDim);

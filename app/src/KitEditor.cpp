@@ -228,11 +228,11 @@ KitEditor::KitEditor(MetalidimProcessor& p) : proc(p), def(p.sampleKitDef()) {
     room.setSliderStyle(juce::Slider::LinearHorizontal);
     room.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     room.setRange(0, 0.6, 0.01);
-    room.setValue(proc.roomAmount.load(), juce::dontSendNotification);
+    room.setValue(proc.roomReturn(), juce::dontSendNotification);
     room.setTooltip("Room ambience of the built-in kit");
-    room.onValueChange = [this] { proc.roomAmount = static_cast<float>(room.getValue()); };
+    room.onValueChange = [this] { proc.setRoomReturn(static_cast<float>(room.getValue())); };
     roomLabel.setColour(juce::Label::textColourId, theme::textDim);
-    status.setColour(juce::Label::textColourId, theme::accent2);
+    status.setColour(juce::Label::textColourId, theme::accent);
     status.setFont(juce::FontOptions(12.0f));
     help.setText("Drop audio files onto a drum, or import a folder: names like \"Snare Rim v3 rr2.wav\" or folders like "
                  "\"Toms/Floor\" are mapped automatically (v = velocity layer, rr = round robin).",

@@ -2,6 +2,9 @@
 
 ## 0.3.0
 
+- Mixing console for the preview kit: 11 drum channels, room return and master, each with HPF, gate, EQ, compressor, room send, pan, mute/solo/polarity, fader and meters. Includes a Metal Mix preset, and settings are saved with the session.
+- Red, white, grey and black colour scheme with purple accents; new sliders, knobs and faders.
+- 581 skull background artwork behind the main window.
 - 150 factory drum maps grouped by maker, with search: Toontrack, Slate, Room Sound (RS Drums, Kurt Ballou, Blasting Room), Bogren Digital, GetGood Drums, MixWave, Native Instruments Kontakt libraries, BFD3, Addictive Drums 2, Ugritone, Odeholm, e-kits and more. IK Multimedia MODO Drum is included as a GM layout (unverified).
 - Import DAW Map: Cubase `.drm`, Studio One `.pitchlist`, Reaper note names and CSV are turned into a Metalidim map by drum name.
 - Sample auto-mapping recognises more hat-pedal and ride-crash names.

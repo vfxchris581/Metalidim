@@ -64,6 +64,7 @@ void MetalidimProcessor::prepareToPlay(double sr, int maxBlock) {
     sampleRate = sr;
     synth.prepare(sr, juce::jmax(1, maxBlock));
     sampler.prepare(sr);
+    mixer.prepare(sr, juce::jmax(1, maxBlock));
     lastEnd = -1;
 }
 
@@ -219,7 +220,7 @@ void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     }
     hostPlaying = hostRolling;
 
-    if (pendingStop.exchange(false)) { allNotesOff(out, 0); synth.reset(); sampler.reset(); lastEnd = -1; }
+    if (pendingStop.exchange(false)) { allNotesOff(out, 0); synth.reset(); sampler.reset(); mixer.reset(); lastEnd = -1; }
     const int64_t start = pendingStart.exchange(-1);
     if (start >= 0) { allNotesOff(out, 0); internalPos = static_cast<double>(start); lastEnd = -1; }
 
@@ -310,10 +311,11 @@ void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     if (previewKit.load()) {
         const float vol = params.getRawParameterValue("previewVolume")->load();
         synth.gain = vol;
-        synth.roomAmount = roomAmount.load();
         sampler.gain = vol;
-        synth.render(buffer, 0, n);
-        sampler.render(buffer, 0, n);
+        mixer.beginBlock(n);
+        synth.render(mixer, n);
+        sampler.render(mixer, n);
+        mixer.process(buffer, n);
         // Output safety: a smooth limiter so a full kit (plus room) can never clip the host.
         for (int c = 0; c < buffer.getNumChannels(); ++c) {
             float* d = buffer.getWritePointer(c);
@@ -326,6 +328,12 @@ void MetalidimProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
 }
+
+void MetalidimProcessor::setRoomReturn(float linear) {
+    mixer.params[mix::Room].fader = linear <= 0.001f ? -60.0f : juce::jlimit(-60.0f, 12.0f, 20.0f * std::log10(linear));
+}
+
+float MetalidimProcessor::roomReturn() const { return mix::DrumMixer::dbToGain(mixer.params[mix::Room].fader.load()); }
 
 juce::AudioProcessorEditor* MetalidimProcessor::createEditor() { return new MetalidimEditor(*this); }
 
@@ -341,7 +349,7 @@ void MetalidimProcessor::getStateInformation(juce::MemoryBlock& dest) {
     j["previewKit"] = previewKit.load();
     j["useSampleKit"] = useSampleKit.load();
     j["fillGaps"] = fillGapsWithSynth.load();
-    j["room"] = static_cast<double>(roomAmount.load());
+    j["mixer"] = mixer.toJson();
     if (hasSampleKit()) {
         j["sampleKit"] = kitDef.toJson();  // absolute paths: the samples stay where they are
         j["sampleKitFile"] = kitFile.getFullPathName().toStdString();
@@ -374,7 +382,8 @@ void MetalidimProcessor::setStateInformation(const void* data, int size) {
         followHost = j["followHost"].boolean(true);
         previewKit = j["previewKit"].boolean(true);
         fillGapsWithSynth = j["fillGaps"].boolean(true);
-        roomAmount = static_cast<float>(j["room"].number(0.18));
+        if (j.has("mixer")) mixer.fromJson(j["mixer"]);
+        else { mixer.resetToDefaults(); if (j.has("room")) setRoomReturn(static_cast<float>(j["room"].number(0.18))); }  // older sessions
         if (j.has("sampleKit")) {
             loadSampleKit(SampleKitDef::fromJson(j["sampleKit"]), juce::File(juce::String(j["sampleKitFile"].string())));
             useSampleKit = j["useSampleKit"].boolean(false);

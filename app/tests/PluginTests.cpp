@@ -76,6 +76,18 @@ float hitValue(MetalidimProcessor& p, Articulation a, int vel, double sr, int bl
     return v;
 }
 
+// Triggers one articulation and returns output sample `idx` (channel `ch`) of the block with the hit.
+float hitAt(MetalidimProcessor& p, Articulation a, int idx, int block, int ch = 0) {
+    juce::AudioBuffer<float> buf(2, block);
+    juce::MidiBuffer midi;
+    (midi.clear(), p.processBlock(buf, midi));
+    p.audition(a, 127);
+    (midi.clear(), p.processBlock(buf, midi));
+    const float v = buf.getSample(ch, idx);
+    for (int i = 0; i < 20; ++i) (midi.clear(), p.processBlock(buf, midi));
+    return v;
+}
+
 bool waitForKit(MetalidimProcessor& p) {
     for (int i = 0; i < 200; ++i) {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
@@ -255,7 +267,7 @@ int main(int argc, char** argv) {
     {
         MetalidimProcessor p;
         p.prepareToPlay(sr, block);
-        p.roomAmount = 0;
+        p.setRoomReturn(0);
         p.audition(Articulation::HiHatOpen, 120);
         juce::AudioBuffer<float> buf(2, block);
         juce::MidiBuffer midi;
@@ -288,7 +300,7 @@ int main(int argc, char** argv) {
         EXPECT(waitForKit(p), "kit loads in the background");
         EXPECT(p.useSampleKit.load(), "imported kit becomes the active sound");
         EXPECT(rep.contains("Guitar riff"), "unrecognised files are reported");
-        p.roomAmount = 0;
+        p.setRoomReturn(0);
         // Velocity layers: soft hit plays v1, hard hit plays v2 (single-layer scaling within a layer).
         const float soft = hitValue(p, Articulation::Kick, 20, sr, block);
         const float hard = hitValue(p, Articulation::Kick, 127, sr, block);
@@ -336,7 +348,7 @@ int main(int argc, char** argv) {
         q.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
         q.setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
         waitForKit(q);
-        q.roomAmount = 0;
+        q.setRoomReturn(0);
         EXPECT(q.useSampleKit.load() && q.hasSampleKit(), "sample kit restored from state");
         const float restored = hitValue(q, Articulation::Kick, 127, sr, block);
         EXPECT(std::abs(restored - 0.50f) < 0.005f, "restored kit plays the same samples (" << restored << ")");
@@ -355,6 +367,110 @@ int main(int argc, char** argv) {
         waitForKit(r);
         EXPECT(r.sampleKitDef().sampleCount() == def.sampleCount(), "kit file round trip");
         dir.deleteRecursively();
+    }
+
+    // 9. Mixing console: fader, mute, solo, pan, polarity, filters, dynamics, room send, state.
+    {
+        auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("metalidim-mixer-test");
+        dir.deleteRecursively();
+        writeDc(dir.getChildFile("Kick.wav"), 0.40f);
+        writeDc(dir.getChildFile("Snare Center.wav"), 0.30f);
+        MetalidimProcessor p;
+        p.prepareToPlay(sr, block);
+        p.followHost = false;
+        p.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
+        juce::String rep;
+        KitEditor::importFolder(p, dir, rep);
+        waitForKit(p);
+        p.fillGapsWithSynth = false;
+        p.setRoomReturn(0);
+        auto& kick = p.mixer.params[mix::Kick];
+        auto near = [](float a, float b, float tol) { return std::abs(a - b) < tol; };
+        EXPECT(mix::stripOf(Articulation::FloorTom2) == mix::Floor2 && mix::stripOf(Articulation::Stack) == mix::China &&
+                   mix::stripOf(Articulation::HiHatPedal) == mix::HiHat && mix::stripOf(Articulation::Splash) == mix::Crash,
+               "drums are routed to their channels");
+        EXPECT(near(hitAt(p, Articulation::Kick, 100, block), 0.40f, 0.005f), "flat console is transparent");
+        kick.fader = -6.0206f;
+        EXPECT(near(hitAt(p, Articulation::Kick, 100, block), 0.20f, 0.005f), "fader -6 dB halves the kick");
+        kick.fader = 0;
+        kick.mute = true;
+        EXPECT(std::abs(hitAt(p, Articulation::Kick, 100, block)) < 1e-4f, "mute silences the channel");
+        kick.mute = false;
+        p.mixer.params[mix::Snare].solo = true;
+        EXPECT(std::abs(hitAt(p, Articulation::Kick, 100, block)) < 1e-4f, "solo on snare silences the kick");
+        EXPECT(near(hitAt(p, Articulation::SnareCenter, 100, block), 0.30f, 0.005f), "soloed snare plays");
+        p.mixer.params[mix::Snare].solo = false;
+        kick.pan = 1.0f;
+        EXPECT(std::abs(hitAt(p, Articulation::Kick, 100, block, 0)) < 1e-4f && near(hitAt(p, Articulation::Kick, 100, block, 1), 0.40f, 0.005f),
+               "hard-right pan");
+        kick.pan = 0;
+        kick.phase = true;
+        EXPECT(near(hitAt(p, Articulation::Kick, 100, block), -0.40f, 0.005f), "polarity invert");
+        kick.phase = false;
+        kick.hpf = 200;
+        EXPECT(std::abs(hitAt(p, Articulation::Kick, 470, block)) < 0.03f, "high-pass removes DC");
+        kick.hpf = 20;
+        kick.low = 6.0206f;
+        const float shelf = hitAt(p, Articulation::Kick, 470, block);
+        EXPECT(shelf > 0.65f && shelf < 0.85f, "low shelf +6 dB boosts lows (" << shelf << ")");
+        kick.low = 0;
+        kick.gate = -6;  // 0.4 is below -6 dBFS: gate stays shut
+        EXPECT(std::abs(hitAt(p, Articulation::Kick, 470, block)) < 0.01f, "gate closes below threshold");
+        kick.gate = -20;
+        EXPECT(near(hitAt(p, Articulation::Kick, 470, block), 0.40f, 0.01f), "gate opens above threshold");
+        kick.gate = -80;
+        kick.comp = 1.0f;
+        const float comp = hitAt(p, Articulation::Kick, 470, block);
+        EXPECT(comp > 0.12f && comp < 0.3f && p.mixer.meters[mix::Kick].gr.load() > 10, "compressor reduces the level (" << comp << ")");
+        kick.comp = 0;
+        // Room send: the kick's send feeds the reverb return.
+        auto energy = [&] {
+            juce::AudioBuffer<float> buf(2, block);
+            juce::MidiBuffer midi;
+            p.stop();
+            for (int i = 0; i < 30; ++i) (midi.clear(), p.processBlock(buf, midi));
+            p.audition(Articulation::Kick, 127);
+            double e = 0;
+            for (int i = 0; i < 60; ++i) { (midi.clear(), p.processBlock(buf, midi)); e += buf.getRMSLevel(0, 0, block); }
+            return e;
+        };
+        p.mixer.params[mix::Room].fader = 0;
+        kick.send = -60;
+        const double dry = energy();
+        kick.send = 0;
+        const double wet = energy();
+        EXPECT(wet > dry * 1.2, "room send adds reverb (" << wet << " vs " << dry << ")");
+        // Saved with the session.
+        kick.fader = -3.5f; kick.mid = -4; kick.midFreq = 450; p.mixer.params[mix::Master].comp = 0.4f; p.mixer.params[mix::China].mute = true;
+        juce::MemoryBlock mb;
+        p.getStateInformation(mb);
+        MetalidimProcessor q;
+        q.setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
+        EXPECT(near(q.mixer.params[mix::Kick].fader.load(), -3.5f, 1e-4f) && near(q.mixer.params[mix::Kick].midFreq.load(), 450, 1e-3f) &&
+                   near(q.mixer.params[mix::Master].comp.load(), 0.4f, 1e-4f) && q.mixer.params[mix::China].mute.load(),
+               "mixer settings restored from state");
+        dir.deleteRecursively();
+    }
+    {
+        // Metal preset on the built-in kit: every drum stays finite and within the limiter.
+        MetalidimProcessor p;
+        p.prepareToPlay(sr, block);
+        p.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
+        p.mixer.loadMetalPreset();
+        juce::AudioBuffer<float> buf(2, block);
+        juce::MidiBuffer midi;
+        bool ok = true;
+        double peak = 0;
+        for (int i = 0; i < kArticulationCount; ++i) {
+            p.audition(static_cast<Articulation>(i), 127);
+            for (int b = 0; b < 6; ++b) {
+                (midi.clear(), p.processBlock(buf, midi));
+                const auto m = static_cast<double>(buf.getMagnitude(0, block));
+                if (!std::isfinite(m)) ok = false;
+                peak = std::max(peak, m);
+            }
+        }
+        EXPECT(ok && peak <= 1.0 && peak > 0.05, "metal mix preset is loud, finite and limited (peak " << peak << ")");
     }
 
     // 6. UI snapshot with a generated song (also exercises every editor component).
@@ -388,6 +504,24 @@ int main(int argc, char** argv) {
         juce::FileOutputStream kfo(out.getSiblingFile("metalidim_kit_editor.png"));
         if (kfo.openedOk()) { kfo.setPosition(0); kfo.truncate(); juce::PNGImageFormat().writeImageToStream(kimg, kfo); }
         EXPECT(kimg.isValid(), "kit editor renders");
+        // Mixer view (opened with the top-bar Mixer button), with the metal preset and some meter activity.
+        p.mixer.loadMetalPreset();
+        p.useSampleKit = false;
+        p.prepareToPlay(sr, block);
+        for (auto* c : ed->getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*>(c); b != nullptr && b->getButtonText() == "Mixer") b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+        juce::AudioBuffer<float> mbuf(2, block);
+        juce::MidiBuffer mmidi;
+        for (auto a : {Articulation::Kick, Articulation::SnareCenter, Articulation::HiHatOpen, Articulation::Tom2, Articulation::FloorTom1,
+                       Articulation::RideBow, Articulation::Crash1, Articulation::China})
+            p.audition(a, 120);
+        for (int b = 0; b < 3; ++b) (mmidi.clear(), p.processBlock(mbuf, mmidi));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(120);
+        auto mimg = ed->createComponentSnapshot(ed->getLocalBounds());
+        juce::FileOutputStream mfo(out.getSiblingFile("metalidim_mixer.png"));
+        if (mfo.openedOk()) { mfo.setPosition(0); mfo.truncate(); juce::PNGImageFormat().writeImageToStream(mimg, mfo); }
+        EXPECT(mimg.isValid(), "mixer renders");
         dir.deleteRecursively();
     }
 
@@ -440,7 +574,7 @@ int main(int argc, char** argv) {
             const auto a = static_cast<Articulation>(i);
             MetalidimProcessor p;
             p.prepareToPlay(sr, block);
-            p.roomAmount = 0;
+            p.setRoomReturn(0);
             p.params.getParameter("previewVolume")->setValueNotifyingHost(1.0f);
             p.audition(a, 110);
             juce::AudioBuffer<float> buf(2, block);

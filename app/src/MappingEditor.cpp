@@ -153,7 +153,7 @@ MappingEditor::MappingEditor(AppState& s, std::function<void(Articulation, int)>
     };
     downBtn.onClick = [this] { working.transpose(-12); working.isFactory = false; list.updateContent(); list.repaint(); refreshWarnings(); };
     upBtn.onClick = [this] { working.transpose(12); working.isFactory = false; list.updateContent(); list.repaint(); refreshWarnings(); };
-    warnings.setColour(juce::Label::textColourId, theme::accent2);
+    warnings.setColour(juce::Label::textColourId, theme::accent);
     warnings.setFont(juce::FontOptions(12.0f));
     sourceLabel.setColour(juce::Label::textColourId, theme::textDim);
     sourceLabel.setFont(juce::FontOptions(11.0f));

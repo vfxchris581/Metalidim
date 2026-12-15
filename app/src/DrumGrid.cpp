@@ -186,8 +186,8 @@ void DrumGrid::commit(const juce::String& name, std::vector<Hit> hits, std::vect
 }
 
 void DrumGrid::paint(juce::Graphics& g) {
-    g.fillAll(theme::bg);
-    g.setColour(theme::panel);
+    // The editor paints the background art behind; keep the grid see-through.
+    g.setColour(theme::glassPanel);
     g.fillRect(getLocalBounds().removeFromTop(kToolH));
     const auto ga = gridArea();
     const auto* sec = section();
@@ -198,8 +198,10 @@ void DrumGrid::paint(juce::Graphics& g) {
         const float y = yForRow(static_cast<int>(r));
         const auto a = rows[r];
         const bool inKit = true;
-        g.setColour((r % 2) ? theme::panel : theme::panel.brighter(0.03f));
+        g.setColour((r % 2) ? theme::glassRow : theme::panel.brighter(0.03f).withAlpha(0.50f));
         g.fillRect(0.0f, y, static_cast<float>(getWidth()), rh);
+        g.setColour(theme::glassPanel);
+        g.fillRect(0.0f, y, static_cast<float>(kHeaderW), rh);
         g.setColour(theme::forGroup(groupOf(a)).withAlpha(inKit ? 1.0f : 0.4f));
         g.fillRect(2.0f, y + 2, 3.0f, rh - 4);
         g.setColour(state.isAudible(a) ? theme::text : theme::textDim);
@@ -210,7 +212,7 @@ void DrumGrid::paint(juce::Graphics& g) {
         auto sRect = juce::Rectangle<float>(kHeaderW - 20.0f, y + 1, 18.0f, rh - 2);
         g.setColour(state.muted[ai] ? theme::accent : theme::panelLight);
         g.fillRoundedRectangle(mRect, 2);
-        g.setColour(state.soloed[ai] ? theme::accent2 : theme::panelLight);
+        g.setColour(state.soloed[ai] ? theme::evil : theme::panelLight);
         g.fillRoundedRectangle(sRect, 2);
         g.setColour(theme::text);
         g.setFont(juce::FontOptions(10.0f));
@@ -248,7 +250,7 @@ void DrumGrid::paint(juce::Graphics& g) {
 
     // Notes.
     const auto va = velocityArea();
-    g.setColour(theme::panel);
+    g.setColour(theme::glassPanel);
     g.fillRect(va);
     if (sec) {
         const auto& hits = (drag == Drag::Move || drag == Drag::Velocity) ? dragHits : sec->hits;

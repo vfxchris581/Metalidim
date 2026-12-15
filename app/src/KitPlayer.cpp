@@ -184,11 +184,13 @@ void KitPlayer::trigger(Articulation a, int velocity, int offset) {
     v->active = true;
 }
 
-void KitPlayer::render(juce::AudioBuffer<float>& buffer, int start, int num) {
-    const int chans = buffer.getNumChannels();
-    if (chans == 0 || !current) return;
+void KitPlayer::render(mix::DrumMixer& mixer, int num) {
+    if (!current) return;
     for (auto& v : voices) {
         if (!v.active) continue;
+        auto& bus = mixer.bus(mix::stripOf(v.art));
+        float* L = bus.getWritePointer(0);
+        float* R = bus.getWritePointer(1);
         const auto& audio = v.sample->audio;
         const int len = audio.getNumSamples();
         const float* s0 = audio.getReadPointer(0);
@@ -212,8 +214,8 @@ void KitPlayer::render(juce::AudioBuffer<float>& buffer, int start, int num) {
             }
             l *= env * v.gl * gain;
             r *= env * v.gr * gain;
-            if (chans == 1) buffer.addSample(0, start + i, 0.5f * (l + r));
-            else { buffer.addSample(0, start + i, l); buffer.addSample(1, start + i, r); }
+            L[i] += l;
+            R[i] += r;
             v.pos += v.rate;
         }
         ++v.age;

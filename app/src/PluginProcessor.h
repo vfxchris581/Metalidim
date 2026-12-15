@@ -7,6 +7,7 @@
 #include <atomic>
 
 #include "AppState.h"
+#include "DrumMixer.h"
 #include "DrumSynth.h"
 #include "KitPlayer.h"
 #include "Playback.h"
@@ -47,7 +48,9 @@ public:
     std::atomic<bool> previewKit{true};      // audio preview on/off
     std::atomic<bool> useSampleKit{false};   // false = built-in synth kit, true = the loaded sample kit
     std::atomic<bool> fillGapsWithSynth{true};
-    std::atomic<float> roomAmount{0.18f};
+    mix::DrumMixer mixer;                  // console for the preview kit (UI writes its atomics)
+    void setRoomReturn(float linear);      // "Built-in room" slider = room return fader
+    float roomReturn() const;
 
     // Sample kits (message thread).
     void loadSampleKit(const mdm::SampleKitDef& def, const juce::File& file = {});

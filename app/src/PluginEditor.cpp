@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 
+#include "BinaryData.h"
 #include "KitEditor.h"
 #include "MapMenu.h"
 #include "MappingEditor.h"
@@ -9,11 +10,12 @@
 using namespace mdm;
 
 MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
-    : AudioProcessorEditor(p), proc(p), controls(p.state), timeline(p.state), grid(p.state), inspector(p.state), exportBar(p.state) {
+    : AudioProcessorEditor(p), proc(p), controls(p.state), timeline(p.state), grid(p.state), inspector(p.state), exportBar(p.state), mixerView(p) {
+    background = juce::ImageCache::getFromMemory(MetalidimArt::background_jpg, MetalidimArt::background_jpgSize);
     setLookAndFeel(&sharedLnf->lnf);
     for (juce::Component* c : std::initializer_list<juce::Component*>{&controls, &timeline, &grid, &inspector, &exportBar, &projectBtn, &playBtn,
                                                                      &stopBtn, &undoBtn, &redoBtn, &mapBtn, &loopBtn, &hostBtn, &kitBtn,
-                                                                     &midiBtn, &mapBox, &kitVolume, &hostInfo, &titleLabel, &kitBox, &kitEditBtn, &mapLabel})
+                                                                     &midiBtn, &mapBox, &kitVolume, &hostInfo, &titleLabel, &kitBox, &kitEditBtn, &mapLabel, &mixerBtn})
         addAndMakeVisible(c);
     titleLabel.setText("METALIDIM", juce::dontSendNotification);
     titleLabel.setFont(juce::FontOptions(20.0f, juce::Font::bold));
@@ -22,7 +24,7 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
     hostInfo.setColour(juce::Label::textColourId, theme::textDim);
     hostInfo.setJustificationType(juce::Justification::centredRight);
 
-    playBtn.setColour(juce::TextButton::buttonColourId, theme::good.darker(0.3f));
+    playBtn.setColour(juce::TextButton::buttonColourId, theme::accentDark);
     playBtn.onClick = [this] {
         Tick from = 0;
         if (proc.loopSelection.load() && proc.state.hasSection()) from = proc.state.song.sectionStart(static_cast<size_t>(proc.state.selectedSection));
@@ -70,6 +72,14 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
     };
     kitEditBtn.setTooltip("Sample kit editor: assign samples, velocity layers, gain/pan/tune/decay");
     kitEditBtn.onClick = [this] { openKitEditor(); };
+    addChildComponent(mixerView);
+    mixerBtn.setClickingTogglesState(true);
+    mixerBtn.setTooltip("Mixing console for the preview kit: EQ, gate, compressor, room, pan and faders per drum");
+    mixerBtn.onClick = [this] {
+        mixerView.syncFromParams();
+        mixerView.setVisible(mixerBtn.getToggleState());
+        if (mixerView.isVisible()) mixerView.toFront(false);
+    };
     proc.onKitLoaded = [this] { refreshKitBox(); };
     mapLabel.setColour(juce::Label::textColourId, theme::textDim);
     mapLabel.setFont(juce::FontOptions(12.0f));
@@ -151,6 +161,7 @@ void MetalidimEditor::changeListenerCallback(juce::ChangeBroadcaster*) {
     refreshMapBox();
     undoBtn.setEnabled(proc.state.undo.canUndo());
     redoBtn.setEnabled(proc.state.undo.canRedo());
+    if (mixerView.isVisible()) mixerView.syncFromParams();
     repaint(0, 0, getWidth(), 44);
 }
 
@@ -178,11 +189,27 @@ void MetalidimEditor::timerCallback() {
 
 void MetalidimEditor::paint(juce::Graphics& g) {
     g.fillAll(theme::bg);
-    g.setColour(theme::panel.darker(0.2f));
+    if (background.isValid()) {
+        // Artwork fitted to the window height and centred (over the drum grid), darkened for legibility.
+        const auto area = getLocalBounds().toFloat();
+        const float side = area.getHeight();
+        const juce::Rectangle<float> art((area.getWidth() - side) * 0.5f, 0.0f, side, side);
+        g.setOpacity(1.0f);
+        g.drawImage(background, art, juce::RectanglePlacement::stretchToFit);
+        // Fade the square edges into the window colour.
+        const float fade = side * 0.12f;
+        g.setGradientFill(juce::ColourGradient(theme::bg, art.getX(), 0, theme::bg.withAlpha(0.0f), art.getX() + fade, 0, false));
+        g.fillRect(art.withWidth(fade));
+        g.setGradientFill(juce::ColourGradient(theme::bg.withAlpha(0.0f), art.getRight() - fade, 0, theme::bg, art.getRight(), 0, false));
+        g.fillRect(art.withLeft(art.getRight() - fade));
+        g.setColour(juce::Colours::black.withAlpha(0.40f));
+        g.fillAll();
+    }
+    g.setColour(theme::panel.darker(0.2f).withAlpha(0.88f));
     g.fillRect(0, 0, getWidth(), 44);
     g.setColour(theme::outline);
     g.fillRect(0, 44, getWidth(), 1);
-    g.setColour(theme::panel);
+    g.setColour(theme::glassPanel);
     g.fillRect(0, getHeight() - 42, 330, 42);
     g.setColour(theme::outline);
     g.fillRect(0, getHeight() - 42, 330, 1);
@@ -191,14 +218,14 @@ void MetalidimEditor::paint(juce::Graphics& g) {
     if (st.dirty) t << " *";
     g.setColour(theme::textDim);
     g.setFont(juce::FontOptions(12.0f));
-    g.drawText(t, 146, 0, 165, 44, juce::Justification::centredLeft, true);
+    g.drawText(t, 146, 0, 145, 44, juce::Justification::centredLeft, true);
 }
 
 void MetalidimEditor::resized() {
     auto r = getLocalBounds();
     auto top = r.removeFromTop(44).reduced(10, 8);
     titleLabel.setBounds(top.removeFromLeft(130));
-    top.removeFromLeft(170);
+    top.removeFromLeft(150);
     auto place = [&](juce::Component& c, int w) { c.setBounds(top.removeFromLeft(w)); top.removeFromLeft(6); };
     place(projectBtn, 74);
     place(undoBtn, 52);
@@ -206,13 +233,14 @@ void MetalidimEditor::resized() {
     top.removeFromLeft(10);
     place(playBtn, 56);
     place(stopBtn, 56);
-    place(loopBtn, 100);
+    place(loopBtn, 96);
     if (hostBtn.isVisible()) place(hostBtn, 100);
     place(kitBtn, 72);
-    place(kitBox, 170);
+    place(kitBox, 140);
     place(kitEditBtn, 50);
     place(kitVolume, 60);
     place(midiBtn, 76);
+    place(mixerBtn, 62);
     hostInfo.setBounds(top);
 
     // Bottom bar: MIDI map (affects MIDI out, drag and export) + export controls.
@@ -227,6 +255,7 @@ void MetalidimEditor::resized() {
     inspector.setBounds(r.removeFromRight(290));
     timeline.setBounds(r.removeFromTop(96));
     grid.setBounds(r);
+    mixerView.setBounds(r.withRight(inspector.getRight()));
 }
 
 bool MetalidimEditor::keyPressed(const juce::KeyPress& k) {

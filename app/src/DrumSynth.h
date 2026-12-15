@@ -1,23 +1,25 @@
 #pragma once
 // Built-in synthesized kit. Modal synthesis for drums (damped inharmonic partials with pitch
 // envelopes), filtered noise for snare wires and stick attacks, metallic oscillator banks and
-// dense partial clouds for cymbals, a little saturation and a small room. No samples needed.
+// dense partial clouds for cymbals and a little saturation. No samples needed. The room
+// reverb lives in the mixer (DrumMixer).
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <array>
 #include <vector>
 
+#include "DrumMixer.h"
 #include "metalidim/Types.h"
 
 class DrumSynth {
 public:
     void prepare(double sampleRate, int maxBlock);
     void trigger(mdm::Articulation a, int velocity, int sampleOffset);
-    void render(juce::AudioBuffer<float>& buffer, int start, int num);
+    // Renders each drum into its mixer channel (DrumMixer::bus(stripOf(articulation))).
+    void render(mix::DrumMixer& mixer, int num);
     void reset();
     float gain = 0.7f;
     float level = 0.55f;  // internal gain staging of the synthesized kit
-    float roomAmount = 0.18f;
 
     struct Svf {  // TPT state-variable filter
         float g = 0, k = 1, ic1 = 0, ic2 = 0;
@@ -59,6 +61,4 @@ private:
     double sr = 44100;
     std::array<Voice, 40> voices{};
     juce::Random rnd{1234};
-    juce::Reverb room;
-    juce::AudioBuffer<float> wet;
 };

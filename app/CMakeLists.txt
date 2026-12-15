@@ -47,7 +47,9 @@ target_sources(Metalidim PRIVATE
   src/DrumSynth.cpp
   src/KitPlayer.cpp
   src/KitEditor.cpp
-  src/Playback.cpp)
+  src/Playback.cpp
+  src/DrumMixer.cpp
+  src/MixerView.cpp)
 
 target_compile_definitions(Metalidim PUBLIC
   JUCE_WEB_BROWSER=0
@@ -58,8 +60,12 @@ target_compile_definitions(Metalidim PUBLIC
   JUCE_USE_OGGVORBIS=0
   JUCE_MODAL_LOOPS_PERMITTED=1)
 
+juce_add_binary_data(MetalidimArt NAMESPACE MetalidimArt HEADER_NAME BinaryData.h SOURCES resources/background.jpg)
+set_target_properties(MetalidimArt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 target_link_libraries(Metalidim
   PRIVATE
+    MetalidimArt
     metalidim_engine
     juce::juce_audio_utils
     juce::juce_gui_extra

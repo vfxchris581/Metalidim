@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 
+#include "DrumMixer.h"
 #include "metalidim/SampleKit.h"
 
 struct LoadedKit {
@@ -33,7 +34,7 @@ public:
     bool canPlay(mdm::Articulation a) const;                     // audio thread, after beginBlock()
     void beginBlock();                                           // audio thread: picks up a new kit
     void trigger(mdm::Articulation a, int velocity, int offset); // audio thread
-    void render(juce::AudioBuffer<float>& buffer, int start, int num);
+    void render(mix::DrumMixer& mixer, int num);  // each drum into its mixer channel
     void reset();
     float gain = 0.8f;
     std::shared_ptr<const LoadedKit> takeRetired();              // message thread: release old kits there

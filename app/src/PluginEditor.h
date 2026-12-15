@@ -4,6 +4,7 @@
 #include "ControlPanel.h"
 #include "DrumGrid.h"
 #include "ExportBar.h"
+#include "MixerView.h"
 #include "PluginProcessor.h"
 #include "SectionInspector.h"
 #include "Theme.h"
@@ -34,6 +35,7 @@ private:
         ~SharedLookAndFeel() { juce::LookAndFeel::setDefaultLookAndFeel(nullptr); }
     };
     juce::SharedResourcePointer<SharedLookAndFeel> sharedLnf;
+    juce::Image background;
     MetalidimProcessor& proc;
     juce::TooltipWindow tooltips{this, 600};
     ControlPanel controls;
@@ -41,11 +43,12 @@ private:
     DrumGrid grid;
     SectionInspector inspector;
     ExportBar exportBar;
+    MixerView mixerView;
 
     juce::TextButton projectBtn{"Project"}, playBtn{"Play"}, stopBtn{"Stop"}, undoBtn{"Undo"}, redoBtn{"Redo"}, mapBtn{"Edit Map..."};
     juce::ToggleButton loopBtn{"Loop section"}, hostBtn{"Follow DAW"}, kitBtn{"Preview kit"}, midiBtn{"MIDI out"};
     juce::ComboBox mapBox, kitBox;
-    juce::TextButton kitEditBtn{"Kit..."};
+    juce::TextButton kitEditBtn{"Kit..."}, mixerBtn{"Mixer"};
     juce::Label mapLabel{"map", "MIDI map"};
     juce::Slider kitVolume;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> kitVolumeAttachment;
