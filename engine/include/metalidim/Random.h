@@ -24,7 +24,7 @@ inline uint64_t hashCombine(uint64_t a, uint64_t b) {
 
 inline uint64_t hashString(const std::string& s) {
     uint64_t h = 1469598103934665603ull;
-    for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; }
+    for (char c : s) { h ^= static_cast<uint64_t>(static_cast<unsigned char>(c)); h *= 1099511628211ull; }
     return h;
 }
 
@@ -53,7 +53,7 @@ public:
     double gaussian() {
         if (hasSpare_) { hasSpare_ = false; return spare_; }
         double u, v, s;
-        do { u = uniform() * 2.0 - 1.0; v = uniform() * 2.0 - 1.0; s = u * u + v * v; } while (s >= 1.0 || s == 0.0);
+        do { u = uniform() * 2.0 - 1.0; v = uniform() * 2.0 - 1.0; s = u * u + v * v; } while (s >= 1.0 || s <= 0.0);
         const double m = std::sqrt(-2.0 * std::log(s) / s);
         spare_ = v * m; hasSpare_ = true;
         return u * m;
