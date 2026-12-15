@@ -41,6 +41,13 @@ jobs:
           SDK=$(dirname "$(find asio -name iasiodrv.h | head -1)")
           SDK=$(cd "$SDK/.." && pwd -W)
           test -f "$SDK/common/iasiodrv.h"
+          # ASIO SDK 2.3.4+ declares 32-bit values as ASIOInt32 (int); JUCE 8.0.4 passes long.
+          # Both are 32-bit on Windows (same ABI), so declare ASIOInt32 as long for JUCE.
+          grep -rn "ASIOInt32;" "$SDK/common" || true
+          for f in $(grep -rl "ASIOInt32;" "$SDK/common"); do
+            perl -pi -e 's/typedef\s+[A-Za-z_:0-9 ]+?\s+ASIOInt32\s*;/typedef long ASIOInt32;/' "$f"
+          done
+          grep -rn "ASIOInt32;" "$SDK/common" || true
           echo "ASIO_SDK=$SDK" >> $GITHUB_ENV
           echo "ASIO SDK: $SDK"
       - name: Cache JUCE
