@@ -1,17 +1,20 @@
 # Metalidim
 
-**Metal drum MIDI generator for drum libraries. Runs as a VST3 plugin and as a standalone app on macOS and Windows.**
+**Metal drum generator and studio for macOS and Windows: write realistic metal drum parts, then record, mix and finish songs around them with your VST3 instruments and effects. The drum generator also runs as a VST3 plug-in in any DAW.**
 
-![Metalidim](docs/screenshot.png)
+![Metalidim studio](docs/studio-arrange.png)
 
 Metalidim writes metal drum parts as MIDI, from a single groove up to a whole arrangement. The goal is parts that sound like a real drummer played them: correct stickings and footings, limb limits that depend on skill level, phrase-aware fills, transitions between sections and groove-dependent feel. You can play them through Superior Drummer 3, Steven Slate Drums 5, RS Drums or any General MIDI kit, drag them into your DAW, or export them as Standard MIDI Files.
 
-There is **one shared C++ generation engine**. The VST3 plugin, the standalone app and the command-line tool all link the same code. The same settings and seed give byte-identical MIDI in all three, and the automated tests check this.
+The **Metalidim application** adds a DAW: audio, MIDI and drum-generator tracks, recording, a mixer with VST3 inserts, VST3 instrument hosting, a MIDI note editor, project files and WAV mixdown. See [docs/STUDIO.md](docs/STUDIO.md).
+
+There is **one shared C++ generation engine**. The VST3 plugin, the application and the command-line tool all link the same code. The same settings and seed give byte-identical MIDI in all three, and the automated tests check this.
 
 ## Features
 
 | Area | What you get |
 |---|---|
+| Studio | Audio, MIDI and drum-generator tracks; audio and MIDI recording with latency compensation; VST3 instruments and up to 8 VST3 effects per track and on the master; mixer with meters; arrangement with snapping, trimming, looping and metronome; MIDI note editor; undo; project folders; offline WAV mixdown; MIDI clip drag-out. Core Audio on macOS; ASIO, WASAPI and DirectSound on Windows. See [docs/STUDIO.md](docs/STUDIO.md) |
 | Genres | Heavy, Thrash, Death, Technical Death, Progressive, Metalcore, Deathcore, Black, Power, Groove, Djent, Industrial, Doom, Melodic Death, Grindcore, Hardcore. Each one has its own tempo range, groove vocabulary, blast/kick/fill preferences, ghost-note use, kick consistency and feel (laid-back snare, pushed cymbals) |
 | Grooves | Straight, half-time, double-time, thrash skank, d-beat, double bass, gallop, blast, breakdown (riff-locked kicks), djent polymeter, polyrhythm, doom, tom groove |
 | Double bass | 16ths, 32nds, 16th and 32nd triplets, gallop and reverse gallop, alternating 8ths, bursts, syncopated (riff-locked), kick+cymbal stabs, variable speed. Feet alternate correctly and each pattern is checked against what the chosen skill level can sustain |
@@ -30,7 +33,7 @@ There is **one shared C++ generation engine**. The VST3 plugin, the standalone a
 
 ## Download
 
-Builds come from GitHub Actions on every push: **Actions → CI → latest run → Artifacts** (`Metalidim-macOS`, `Metalidim-Windows`). Tagged versions (`v*`) are attached to **Releases**. Installation: [docs/INSTALL.md](docs/INSTALL.md). DAW setup: [docs/DAW_GUIDE.md](docs/DAW_GUIDE.md).
+The **Releases** page has the macOS DMG (universal: Apple Silicon and Intel) and the Windows installer (`.exe`, Windows 10/11 x64). Both contain the application and the VST3 plug-in. Builds of every push to `main` are attached to the *macOS DMG* and *Windows installer* workflow runs under **Actions**. Installation: [docs/INSTALL.md](docs/INSTALL.md). Signing status: [docs/SIGNING.md](docs/SIGNING.md). DAW setup for the plug-in: [docs/DAW_GUIDE.md](docs/DAW_GUIDE.md).
 
 ## Build from source
 
@@ -42,11 +45,13 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 
-# VST3 plugin + standalone app
+# VST3 plug-in + the Metalidim application
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_APP=ON
 cmake --build build --config Release --parallel
 #   → build/app/Metalidim_artefacts/Release/VST3/Metalidim.vst3
-#   → build/app/Metalidim_artefacts/Release/Standalone/Metalidim(.app/.exe)
+#   → build/app/MetalidimStudio_artefacts/Release/Metalidim(.app/.exe)
+# Windows ASIO: add -DMETALIDIM_ASIO_SDK=C:/path/to/asiosdk (Steinberg ASIO SDK)
+# Application self-test: Metalidim --self-test [path/to/Metalidim.vst3] [--screenshots DIR]
 ```
 
 macOS universal binary: add `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`. To use a local JUCE checkout: `-DMETALIDIM_JUCE_DIR=/path/to/JUCE`.
@@ -65,7 +70,9 @@ metalidim list genres|grooves|blasts|kicks|fills|maps|ops
 
 ## Documentation
 
-- [Installation (macOS / Windows, VST3 + standalone)](docs/INSTALL.md)
+- [Installation (macOS DMG / Windows installer)](docs/INSTALL.md)
+- [The studio: tracks, recording, mixer, plug-ins, projects](docs/STUDIO.md)
+- [Code signing and notarization](docs/SIGNING.md)
 - [Using Metalidim in Cubase, Nuendo, Studio One, Reaper, Ableton Live, FL Studio](docs/DAW_GUIDE.md)
 - [Drum sounds: built-in kit and importing your own samples](docs/KITS.md)
 - [Drum maps: sources and verification](docs/MAPPINGS.md)
@@ -75,4 +82,4 @@ metalidim list genres|grooves|blasts|kicks|fills|maps|ops
 
 ## License
 
-Metalidim's own source is © its author. JUCE is used under the terms of its license (AGPLv3 or a commercial JUCE license). If you distribute binaries, make sure you comply with whichever JUCE license applies to you.
+Metalidim's own source is © its author; the repository does not yet contain a licence file. JUCE is used under its AGPLv3 licence (or a commercial JUCE licence), and the Windows build includes the Steinberg ASIO SDK under its GPLv3 option. Publishing binaries under those terms means publishing the corresponding source under a compatible licence (AGPLv3 covers both) — or obtaining the commercial JUCE and proprietary ASIO licences. See [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).

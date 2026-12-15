@@ -1,4 +1,5 @@
-# Metalidim VST3 plugin + standalone application (one JUCE project, one shared engine).
+# Metalidim: the VST3 plugin (drum generator) and the desktop application (drum generator +
+# studio: recording, mixing, VST3 hosting). One shared engine and UI code base.
 # Enable with -DMETALIDIM_BUILD_APP=ON.
 include(FetchContent)
 
@@ -13,7 +14,8 @@ else()
   FetchContent_MakeAvailable(juce)
 endif()
 
-set(METALIDIM_FORMATS VST3 Standalone CACHE STRING "Plugin formats to build")
+set(METALIDIM_FORMATS VST3 CACHE STRING "Plugin formats to build (the desktop app is the Studio target)")
+set(METALIDIM_ASIO_SDK "" CACHE PATH "Windows: path to the Steinberg ASIO SDK (enables ASIO in the desktop app)")
 
 juce_add_plugin(Metalidim
   PRODUCT_NAME "Metalidim"
@@ -33,7 +35,7 @@ juce_add_plugin(Metalidim
   VST3_CATEGORIES Instrument Drum Generator
   MICROPHONE_PERMISSION_ENABLED FALSE)
 
-target_sources(Metalidim PRIVATE
+set(METALIDIM_UI_SOURCES
   src/PluginProcessor.cpp
   src/PluginEditor.cpp
   src/AppState.cpp
@@ -50,6 +52,7 @@ target_sources(Metalidim PRIVATE
   src/Playback.cpp
   src/DrumMixer.cpp
   src/MixerView.cpp)
+target_sources(Metalidim PRIVATE ${METALIDIM_UI_SOURCES})
 
 target_compile_definitions(Metalidim PUBLIC
   JUCE_WEB_BROWSER=0
@@ -58,7 +61,8 @@ target_compile_definitions(Metalidim PUBLIC
   JUCE_DISPLAY_SPLASH_SCREEN=0
   JUCE_USE_FLAC=1
   JUCE_USE_OGGVORBIS=0
-  JUCE_MODAL_LOOPS_PERMITTED=1)
+  JUCE_MODAL_LOOPS_PERMITTED=1
+  METALIDIM_VERSION="${PROJECT_VERSION}")
 
 juce_add_binary_data(MetalidimArt NAMESPACE MetalidimArt HEADER_NAME BinaryData.h SOURCES resources/background.jpg)
 set_target_properties(MetalidimArt PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -84,4 +88,76 @@ if(METALIDIM_BUILD_TESTS)
   target_include_directories(MetalidimPluginTests PRIVATE $<TARGET_PROPERTY:Metalidim,INCLUDE_DIRECTORIES>)
   target_link_libraries(MetalidimPluginTests PRIVATE Metalidim metalidim_engine juce::juce_recommended_config_flags)
   add_test(NAME plugin COMMAND MetalidimPluginTests ${CMAKE_BINARY_DIR}/metalidim_ui.png)
+endif()
+
+# ---------------------------------------------------------------------------------------------
+# Desktop application: Metalidim (drum generator + studio). Hosts VST3 instruments and effects,
+# records audio and MIDI, mixes and exports. Tests run inside the app: Metalidim --self-test.
+juce_add_gui_app(MetalidimStudio
+  PRODUCT_NAME "Metalidim"
+  COMPANY_NAME "Metalidim"
+  COMPANY_WEBSITE "https://github.com/vfxchris581/Metalidim"
+  BUNDLE_ID "com.metalidim.studio"
+  VERSION ${PROJECT_VERSION}
+  ICON_BIG resources/icon.png
+  DOCUMENT_EXTENSIONS mdaw
+  MICROPHONE_PERMISSION_ENABLED TRUE
+  MICROPHONE_PERMISSION_TEXT "Metalidim records audio from your audio interface."
+  HARDENED_RUNTIME_ENABLED TRUE
+  HARDENED_RUNTIME_OPTIONS com.apple.security.device.audio-input com.apple.security.cs.disable-library-validation com.apple.security.cs.allow-unsigned-executable-memory
+  NEEDS_CURL FALSE
+  NEEDS_WEB_BROWSER FALSE)
+
+target_sources(MetalidimStudio PRIVATE
+  ${METALIDIM_UI_SOURCES}
+  daw/Main.cpp
+  daw/SelfTest.cpp
+  daw/DawEngine.cpp
+  daw/Session.cpp
+  daw/PluginHost.cpp
+  daw/BuiltinInstruments.cpp
+  daw/ArrangeView.cpp
+  daw/PianoRoll.cpp
+  daw/MixerPanel.cpp
+  daw/MainComponent.cpp)
+
+target_compile_definitions(MetalidimStudio PRIVATE
+  JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:MetalidimStudio,JUCE_PRODUCT_NAME>"
+  JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:MetalidimStudio,JUCE_VERSION>"
+  METALIDIM_VERSION="${PROJECT_VERSION}"
+  JUCE_PLUGINHOST_VST3=1
+  JUCE_PLUGINHOST_AU=0
+  JUCE_PLUGINHOST_LV2=0
+  JUCE_PLUGINHOST_LADSPA=0
+  JUCE_WEB_BROWSER=0
+  JUCE_USE_CURL=0
+  JUCE_DISPLAY_SPLASH_SCREEN=0
+  JUCE_USE_FLAC=1
+  JUCE_USE_OGGVORBIS=1
+  JUCE_USE_MP3AUDIOFORMAT=1
+  JUCE_WASAPI=1
+  JUCE_DIRECTSOUND=1
+  JUCE_MODAL_LOOPS_PERMITTED=1)
+
+if(WIN32 AND METALIDIM_ASIO_SDK)
+  target_compile_definitions(MetalidimStudio PRIVATE JUCE_ASIO=1)
+  target_include_directories(MetalidimStudio PRIVATE "${METALIDIM_ASIO_SDK}/common")
+  message(STATUS "Metalidim: ASIO enabled (${METALIDIM_ASIO_SDK})")
+endif()
+
+target_link_libraries(MetalidimStudio PRIVATE
+  MetalidimArt
+  metalidim_engine
+  juce::juce_audio_utils
+  juce::juce_audio_processors
+  juce::juce_audio_formats
+  juce::juce_gui_extra
+  juce::juce_recommended_config_flags
+  juce::juce_recommended_lto_flags
+  juce::juce_recommended_warning_flags)
+
+if(METALIDIM_BUILD_TESTS)
+  # Engine, recording, project, export, hosting (loads the freshly built VST3) and screenshots.
+  get_target_property(_vst3_file Metalidim_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+  add_test(NAME studio COMMAND MetalidimStudio --self-test "${_vst3_file}" --screenshots "${CMAKE_BINARY_DIR}/screenshots")
 endif()

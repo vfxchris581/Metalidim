@@ -1,50 +1,44 @@
 # Installing Metalidim
 
-Each download contains:
+Metalidim is one application for macOS and Windows: the metal drum generator plus a studio for recording, mixing and hosting VST3 plug-ins. The drum generator also comes as a **VST3 plug-in** for other DAWs. Both installers contain both.
 
-- `Metalidim.vst3`: the VST3 plugin
-- `Metalidim.app` (macOS) / `Metalidim.exe` (Windows): the standalone application
-- `metalidim` / `metalidim.exe`: the command-line generator (optional)
+Downloads: the **Releases** page of the repository. Builds of the latest commit are also attached to each run of the *macOS DMG* and *Windows installer* workflows under **Actions**.
 
-## macOS (10.15 or later, Apple Silicon and Intel)
+## macOS 10.15 or later (Apple Silicon and Intel)
 
-**VST3 plugin**
-1. Unzip `Metalidim-macOS.zip`.
-2. Copy `Metalidim.vst3` to `~/Library/Audio/Plug-Ins/VST3/` (just for you) or `/Library/Audio/Plug-Ins/VST3/` (all users).
-   In Finder: **Go → Go to Folder…** and paste the path.
-3. These builds are ad-hoc signed, not notarized. macOS adds a quarantine flag to downloaded files, so remove it once in Terminal:
-   ```bash
-   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Metalidim.vst3
-   ```
-4. Rescan plugins in your DAW. Metalidim appears as an **instrument** under *Metalidim*.
+1. Open `Metalidim-<version>-macOS.dmg`.
+2. Drag **Metalidim** onto **Applications**.
+3. Optional, for other DAWs: drag **Metalidim.vst3** onto **VST3 Plug-Ins**. That is `/Library/Audio/Plug-Ins/VST3`, and macOS asks for your password. For just your user, copy it to `~/Library/Audio/Plug-Ins/VST3`.
+4. Start Metalidim. Allow microphone access when asked: it is needed to record from your interface.
+5. Builds without a Developer ID certificate are not notarized (see [SIGNING.md](SIGNING.md)). On first launch, right-click the app > **Open** > **Open**. For the plug-in, run `xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/Metalidim.vst3`.
 
-**Standalone app**
-1. Copy `Metalidim.app` to `/Applications`.
-2. Remove the quarantine flag the same way: `xattr -dr com.apple.quarantine /Applications/Metalidim.app`
-3. Open it. Under **Options → Audio/MIDI Settings**, pick an audio output for the preview kit and a **MIDI output** to drive a drum library. On macOS you can use the built-in *IAC Driver* (enable it in *Audio MIDI Setup*) to send into Superior Drummer 3 / SSD5 standalone or a DAW track.
+Audio uses Core Audio. Choose the interface, sample rate and buffer size under **Audio...** in the top bar.
 
 ## Windows 10 / 11 (64-bit)
 
-**VST3 plugin**
-1. Unzip `Metalidim-Windows.zip`.
-2. Copy the whole `Metalidim.vst3` folder to `C:\Program Files\Common Files\VST3\`.
-3. Rescan plugins in your DAW.
+1. Run `Metalidim-<version>-Windows-Setup.exe`. Unsigned builds trigger SmartScreen: **More info > Run anyway**.
+2. Choose the components:
+   - **Metalidim application:** installed to `C:\Program Files\Metalidim`, with a Start menu entry.
+   - **VST3 plug-in:** installed to `C:\Program Files\Common Files\VST3`.
+   - **Optional:** a desktop shortcut and the `.mdaw` file association.
+3. Start Metalidim and open **Audio...**. Choose **ASIO** with your interface's ASIO driver for the lowest latency, or **Windows Audio** (WASAPI) or DirectSound.
 
-**Standalone app**
-1. Copy `Metalidim.exe` anywhere, e.g. `C:\Program Files\Metalidim\`, and run it.
-2. Under **Options → Audio/MIDI Settings**, choose the audio device (ASIO recommended) and a **MIDI output**. To send MIDI into another program, use a virtual MIDI cable such as loopMIDI.
-3. Windows SmartScreen may warn about an unsigned app: **More info → Run anyway**.
+**Uninstall:** use *Settings > Apps > Metalidim* or the Start menu's *Uninstall Metalidim*. Your projects and settings are kept.
 
-## User files
+## MIDI
+
+- **MIDI inputs** (keyboards, e-kits) are enabled in the audio settings. All inputs are enabled on the first start.
+- **MIDI output:** choose it under *Options > MIDI Output*. Turn on *Send MIDI to the MIDI output* in a track's ≡ menu to drive hardware or another program.
+- **Virtual cables:** on macOS, use the *IAC Driver* to reach other programs. On Windows, use a virtual cable such as loopMIDI.
+
+## Where things are stored
 
 | What | macOS | Windows |
 |---|---|---|
-| Custom drum maps (`.mdmap`) | `~/Library/Application Support/Metalidim/Drum Maps` | `%APPDATA%\Metalidim\Drum Maps` |
-| Generation presets (`.mdmpreset`) | `~/Library/Application Support/Metalidim/Presets` | `%APPDATA%\Metalidim\Presets` |
-| Projects (`.mdm`) | wherever you save them | wherever you save them |
+| Projects (`project.mdaw` + `Audio/`) | `~/Documents/Metalidim Projects` | `Documents\Metalidim Projects` |
+| Settings, audio device, plug-in list | `~/Library/Application Support/Metalidim` | `%APPDATA%\Metalidim` |
+| Custom drum maps, presets | same folder, `Drum Maps` / `Presets` | same folder |
 
-The plugin and the standalone app share these folders, so a map or preset saved in one shows up in the other.
+## The VST3 plug-in in other DAWs
 
-## Uninstall
-
-Delete `Metalidim.vst3`, the app, and (if you want) the user-data folders above.
+See [DAW_GUIDE.md](DAW_GUIDE.md): Cubase, Nuendo, Studio One, Reaper, Ableton Live and FL Studio.

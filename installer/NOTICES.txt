@@ -1,0 +1,17 @@
+METALIDIM - THIRD-PARTY NOTICES
+===============================
+
+Metalidim is built with the following software. Their licence texts are in
+docs/THIRD_PARTY.md of the source repository:
+https://github.com/vfxchris581/Metalidim
+
+- JUCE 8 (https://juce.com) - used under the GNU AGPLv3 (or a JUCE commercial
+  licence held by the distributor).
+- Steinberg VST 3 SDK - MIT licence. VST is a registered trademark of
+  Steinberg Media Technologies GmbH.
+- Steinberg ASIO SDK (Windows build only) - GNU GPLv3 option of its dual
+  licence. ASIO is a trademark and software of Steinberg Media Technologies GmbH.
+- remidi drum library note layouts (c) 2026 nullcrimson - MIT licence.
+
+Drum library and product names are trademarks of their owners and are used
+only to identify which note layout a drum map is meant for.

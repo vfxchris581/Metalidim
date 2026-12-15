@@ -1,6 +1,28 @@
 # Changelog
 
-## 0.3.0
+## 0.4.0
+
+- **Metalidim becomes a DAW.** The desktop application replaces the old standalone app. It includes:
+  - Track types:
+    - **Audio** tracks that record and play audio.
+    - **MIDI** tracks with built-in instruments (Basic Synth, Metalidim Drum Kit) or VST3 instruments.
+    - **Drum generator** tracks: the full Metalidim generator, locked to the project transport.
+  - **Recording:** audio and MIDI recording with latency compensation.
+  - **Mixer:** instrument slot, 8 VST3 insert slots per track and on the master, pan, faders and meters.
+  - **Arrangement:**
+    - clip move, resize, trim, duplicate and delete
+    - snap, loop range, metronome
+    - file drop-in and MIDI clip drag-out
+  - **MIDI note editor** and **undo/redo**.
+  - **Files:** project folders (`project.mdaw` + `Audio/`) and offline WAV mixdown.
+  - **Hardware:** MIDI output to hardware, Core Audio on macOS, ASIO/WASAPI/DirectSound on Windows.
+  - **Convert to MIDI:** generated drums convert to an editable MIDI track.
+- **Self-test:** the application tests itself with `Metalidim --self-test`. It checks engine, mixing, recording, project files, export and undo, and hosts the freshly built VST3 plug-in.
+- **Installers:** macOS DMG (universal binary, hardened-runtime entitlements, Developer ID signing and notarization when certificates are configured) and Windows installer (Inno Setup: application, VST3, Start menu, `.mdaw` association, uninstaller). Each installer is installed and its self-test run in CI.
+- **GitHub Actions:** separate workflows for cross-platform tests, VST3 validation (pluginval and host validation), the macOS DMG and the Windows installer. A release workflow publishes both installers with release notes and build information.
+- **Versioning:** one version number for every platform (`VERSION` file).
+
+## 0.3.0 (not released separately)
 
 - Mixing console for the preview kit: 11 drum channels, room return and master, each with HPF, gate, EQ, compressor, room send, pan, mute/solo/polarity, fader and meters. Includes a Metal Mix preset, and settings are saved with the session.
 - Red, white, grey and black colour scheme with purple accents; new sliders, knobs and faders.

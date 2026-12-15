@@ -44,3 +44,15 @@ Every random choice uses a platform-independent xoshiro256** generator (no `std:
 - `PlaybackData`: an immutable, pre-mapped event list swapped with `std::atomic_store`, so the audio thread never locks or allocates.
 - Playback follows the host's PPQ position (tempo changes and loops come for free) or an internal transport with a fractional-tick clock (sample-accurate, no drift).
 - State: JSON (project + map + options + parameter tree) in `getStateInformation`.
+
+## The studio (app/daw)
+
+| File | Role |
+|---|---|
+| `DawTypes.h` | Project model: tracks, clips (audio/MIDI), devices (VST3 or built-in), per-track runtime state |
+| `Session.*` | All edits, undo/redo (copy-on-write project snapshots), recording, project save/open (`project.mdaw` JSON + `Audio/`), mixdown export, MIDI output |
+| `DawEngine.*` | Real-time engine: audio device callback and the play head for every hosted plugin. Per block and per loop segment it does the following for each track: <br>• renders clips<br>• adds live input<br>• runs the drum generator (a `MetalidimProcessor`, the same class as the plug-in)<br>• runs the instrument and the inserts<br>• applies fader and pan<br>• updates the meters<br>Then it handles the master inserts and the metronome. The message thread publishes immutable snapshots, which the audio thread picks up atomically. Retired snapshots are freed on the message thread, so plugins are never destroyed on the audio thread |
+| `PluginHost.*` | VST3 scanning (`KnownPluginList`, crash-safe), instantiation with stereo main buses, menus |
+| `BuiltinInstruments.*` | Basic Synth and the GM-mapped Metalidim Drum Kit |
+| `ArrangeView.*`, `PianoRoll.*`, `MixerPanel.*`, `MainComponent.*` | UI |
+| `SelfTest.cpp` | `--self-test`: the application's own test suite (CI) |

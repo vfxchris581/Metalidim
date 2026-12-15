@@ -31,8 +31,10 @@ private:
     // (so menus and dialogs match) and is released with the last editor.
     struct SharedLookAndFeel {
         theme::LookAndFeel lnf;
+        // Restores whatever was the default before (the studio app installs its own).
+        juce::LookAndFeel* previous = &juce::LookAndFeel::getDefaultLookAndFeel();
         SharedLookAndFeel() { juce::LookAndFeel::setDefaultLookAndFeel(&lnf); }
-        ~SharedLookAndFeel() { juce::LookAndFeel::setDefaultLookAndFeel(nullptr); }
+        ~SharedLookAndFeel() { juce::LookAndFeel::setDefaultLookAndFeel(previous == &lnf ? nullptr : previous); }
     };
     juce::SharedResourcePointer<SharedLookAndFeel> sharedLnf;
     juce::Image background;

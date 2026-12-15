@@ -1,0 +1,125 @@
+name: Windows installer
+
+# Builds Metalidim.exe (with ASIO, WASAPI and DirectSound) and Metalidim.vst3 for 64-bit
+# Windows 10/11, runs the tests, builds the Inno Setup installer, then installs it silently,
+# runs the installed application's self-test (including loading the installed VST3) and
+# uninstalls it again.
+#
+# Optional repository secrets for Authenticode signing (see docs/SIGNING.md):
+#   WINDOWS_CERTIFICATE_PFX (base64), WINDOWS_CERTIFICATE_PASSWORD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Windows installer (x64)
+    runs-on: windows-latest
+    env:
+      HAS_CERT: ${{ secrets.WINDOWS_CERTIFICATE_PFX != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(head -1 VERSION | tr -d '[:space:]')" >> $GITHUB_OUTPUT
+      - name: ASIO SDK (Steinberg, GPLv3 option)
+        shell: bash
+        run: |
+          mkdir -p asio
+          curl -sSL -o asio/asiosdk.zip "https://www.steinberg.net/asiosdk" || true
+          if ! 7z t asio/asiosdk.zip > /dev/null 2>&1; then
+            curl -sSL -o asio/asiosdk.zip "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip"
+          fi
+          7z x asio/asiosdk.zip -oasio -y > /dev/null
+          SDK=$(dirname "$(find asio -name iasiodrv.h | head -1)")
+          SDK=$(cd "$SDK/.." && pwd -W)
+          test -f "$SDK/common/iasiodrv.h"
+          echo "ASIO_SDK=$SDK" >> $GITHUB_ENV
+          echo "ASIO SDK: $SDK"
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.4-${{ runner.os }}
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_APP=ON -DMETALIDIM_BUILD_TESTS=ON "-DMETALIDIM_ASIO_SDK=$ASIO_SDK"
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Check ASIO is compiled in
+        shell: bash
+        run: grep -lq "JUCE_ASIO=1" build/app/MetalidimStudio*.vcxproj || (echo "::error::ASIO is not enabled in the build" && exit 1)
+      - name: Test (engine, plugin, studio self-test with VST3 hosting)
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir -p stage/docs
+          cp "$(find build -path "*MetalidimStudio_artefacts*" -name Metalidim.exe | head -1)" stage/
+          cp -R "$(find build -type d -name Metalidim.vst3 -path "*VST3*" | head -1)" stage/
+          cp installer/windows/Metalidim.ico installer/NOTICES.txt stage/
+          cp README.md CHANGELOG.md stage/docs/
+          cp docs/*.md stage/docs/
+      - name: Sign binaries
+        if: env.HAS_CERT == 'true'
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String("${{ secrets.WINDOWS_CERTIFICATE_PFX }}"))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool sign /f cert.pfx /p "${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 stage\Metalidim.exe
+          Get-ChildItem stage\Metalidim.vst3 -Recurse -Filter *.vst3 -File | ForEach-Object { & $signtool sign /f cert.pfx /p "${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName }
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVersion=${{ steps.v.outputs.version }} /DStage="$PWD\stage" /O"$PWD\out" installer\windows\Metalidim.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem out
+      - name: Sign installer
+        if: env.HAS_CERT == 'true'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool sign /f cert.pfx /p "${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem out\*.exe).FullName
+          Remove-Item cert.pfx
+      - name: Test the installer (install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem out\Metalidim-*-Windows-Setup.exe).FullName
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/COMPONENTS=app,vst3","/TASKS=assoc","/LOG=install.log" -Wait
+          $exe = "C:\Program Files\Metalidim\Metalidim.exe"
+          $vst3 = "C:\Program Files\Common Files\VST3\Metalidim.vst3"
+          if (-not (Test-Path $exe)) { Get-Content install.log; throw "Metalidim.exe was not installed" }
+          if (-not (Test-Path $vst3)) { throw "Metalidim.vst3 was not installed" }
+          if (-not (Test-Path "Registry::HKEY_CLASSES_ROOT\.mdaw")) { throw ".mdaw association missing" }
+          $p = Start-Process $exe -ArgumentList "--self-test","`"$vst3`"" -RedirectStandardOutput installed-selftest.log -RedirectStandardError installed-selftest.err -Wait -PassThru
+          Get-Content installed-selftest.log
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path installed-selftest.log -Pattern "ALL PASSED" -Quiet)) { throw "Installed application self-test failed" }
+          Start-Process "C:\Program Files\Metalidim\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path $exe) { throw "Uninstall left Metalidim.exe behind" }
+          if (Test-Path $vst3) { throw "Uninstall left the VST3 behind" }
+          Write-Host "Install, run and uninstall: OK"
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Metalidim-Windows-installer
+          path: out/Metalidim-*-Windows-Setup.exe
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-logs
+          path: |
+            install.log
+            installed-selftest.log
+            installed-selftest.err
+          if-no-files-found: ignore

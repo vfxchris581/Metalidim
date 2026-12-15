@@ -1,0 +1,17 @@
+METALIDIM FOR macOS
+===================
+
+1. Drag "Metalidim.app" onto "Applications".
+2. Optional, to use the drum generator inside another DAW: drag "Metalidim.vst3"
+   onto "VST3 Plug-Ins" (the shared folder /Library/Audio/Plug-Ins/VST3; macOS
+   asks for your password). For your user only, copy it to
+   ~/Library/Audio/Plug-Ins/VST3 instead.
+3. Start Metalidim. Allow microphone access when asked: it is needed to record
+   from your audio interface.
+
+If macOS says the app "cannot be opened because the developer cannot be
+verified", this build is not notarized: right-click Metalidim.app > Open, then
+click Open. (See docs/SIGNING.md in the repository.)
+
+Projects are saved in Documents/Metalidim Projects.
+Documentation: https://github.com/vfxchris581/Metalidim

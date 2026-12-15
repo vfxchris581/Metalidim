@@ -1,0 +1,93 @@
+name: VST3 validation
+
+# Builds the Metalidim VST3 plug-in and the Metalidim application on all three platforms, then
+#  1. validates the plug-in with pluginval (strictness 5), and
+#  2. validates the application's VST3 host: it scans, loads, plays, saves/restores and opens the
+#     editor of the freshly built plug-in, and runs the full studio self-test.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: VST3 (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            pluginval: pluginval_macOS.zip
+          - name: Windows
+            os: windows-latest
+            pluginval: pluginval_Windows.zip
+          - name: Linux
+            os: ubuntu-latest
+            pluginval: pluginval_Linux.zip
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxcomposite-dev libfreetype-dev libfontconfig1-dev xvfb
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.4-${{ runner.os }}
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_APP=ON -DMETALIDIM_BUILD_TESTS=OFF
+      - name: Build
+        run: cmake --build build --config Release --parallel --target Metalidim_VST3 MetalidimStudio
+      - name: Locate artefacts
+        id: art
+        shell: bash
+        run: |
+          VST3=$(find build -type d -name "Metalidim.vst3" -path "*VST3*" | head -1)
+          if [ "$RUNNER_OS" = "macOS" ]; then APP=$(find build -path "*MetalidimStudio_artefacts*" -name "Metalidim.app" -type d | head -1)/Contents/MacOS/Metalidim
+          elif [ "$RUNNER_OS" = "Windows" ]; then APP=$(find build -path "*MetalidimStudio_artefacts*" -name "Metalidim.exe" | head -1)
+          else APP=$(find build -path "*MetalidimStudio_artefacts*" -name "Metalidim" -type f | head -1); fi
+          echo "vst3=$VST3" >> $GITHUB_OUTPUT
+          echo "app=$APP" >> $GITHUB_OUTPUT
+          echo "VST3: $VST3"; echo "App: $APP"
+      - name: pluginval (strictness 5)
+        shell: bash
+        run: |
+          curl -sSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/latest/download/${{ matrix.pluginval }}"
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z x pluginval.zip -opluginval -y > /dev/null; else unzip -q -o pluginval.zip -d pluginval; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then PV=pluginval/pluginval.app/Contents/MacOS/pluginval
+          elif [ "$RUNNER_OS" = "Windows" ]; then PV=pluginval/pluginval.exe
+          else PV=pluginval/pluginval; chmod +x $PV; fi
+          ARGS="--strictness-level 5 --validate-in-process --output-dir pluginval-logs --timeout-ms 600000"
+          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a $PV $ARGS --validate "${{ steps.art.outputs.vst3 }}"
+          else $PV $ARGS --validate "${{ steps.art.outputs.vst3 }}"; fi
+      - name: Host validation (Metalidim loads the VST3) + studio self-test
+        shell: bash
+        run: |
+          RUN=""
+          [ "$RUNNER_OS" = "Linux" ] && RUN="xvfb-run -a"
+          set +e
+          $RUN "${{ steps.art.outputs.app }}" --self-test "${{ steps.art.outputs.vst3 }}" --screenshots screenshots > selftest.log 2>&1
+          CODE=$?
+          set -e
+          cat selftest.log
+          grep -q "ALL PASSED" selftest.log && [ $CODE -eq 0 ]
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vst3-validation-${{ matrix.name }}
+          path: |
+            pluginval-logs
+            selftest.log
+            screenshots
+          if-no-files-found: ignore

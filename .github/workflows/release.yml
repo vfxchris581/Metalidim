@@ -1,0 +1,97 @@
+name: Release
+
+# Push a tag "vX.Y.Z" matching the VERSION file to publish a GitHub Release with the macOS DMG,
+# the Windows installer, release notes (from CHANGELOG.md), installation instructions and build
+# information. Both installers are built and tested by their workflows first.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Version check
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          V=$(head -1 VERSION | tr -d '[:space:]')
+          echo "version=$V" >> $GITHUB_OUTPUT
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$V" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION ($V)"; exit 1
+          fi
+          grep -q "^## $V" CHANGELOG.md || (echo "::error::CHANGELOG.md has no section for $V" && exit 1)
+
+  tests:
+    needs: check
+    uses: ./.github/workflows/tests.yml
+
+  macos:
+    needs: check
+    uses: ./.github/workflows/macos-dmg.yml
+    secrets: inherit
+
+  windows:
+    needs: check
+    uses: ./.github/workflows/windows-installer.yml
+    secrets: inherit
+
+  publish:
+    name: Publish release
+    needs: [check, tests, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Metalidim-macOS-dmg
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Metalidim-Windows-installer
+          path: dist
+      - name: Release notes
+        run: |
+          V=${{ needs.check.outputs.version }}
+          {
+            echo "# Metalidim $V"
+            echo
+            awk -v v="## $V" '$0 == v {on=1; next} /^## / && on {exit} on' CHANGELOG.md
+            echo
+            echo "## Downloads"
+            echo
+            echo "| Platform | File |"
+            echo "|---|---|"
+            echo "| macOS 10.15+ (Apple Silicon and Intel) | \`Metalidim-$V-macOS.dmg\` |"
+            echo "| Windows 10 / 11 (64-bit) | \`Metalidim-$V-Windows-Setup.exe\` |"
+            echo
+            echo "## Installation"
+            echo
+            echo "**macOS:** open the DMG, drag *Metalidim* to *Applications*. For use in other DAWs, drag *Metalidim.vst3* to *VST3 Plug-Ins*."
+            echo "**Windows:** run the installer. It installs the application (Start menu) and the VST3 plug-in in \`C:\\Program Files\\Common Files\\VST3\`."
+            echo
+            echo "Full instructions: [docs/INSTALL.md](https://github.com/vfxchris581/Metalidim/blob/v$V/docs/INSTALL.md)."
+            echo
+            echo "## Build information"
+            echo
+            echo "- Version: $V (commit \`${GITHUB_SHA::8}\`)"
+            echo "- Built by GitHub Actions run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) on $(date -u +%Y-%m-%d)"
+            echo "- JUCE 8.0.4; macOS universal binary (arm64 + x86_64); Windows x64 with ASIO, WASAPI and DirectSound"
+            echo "- Every installer was installed and its self-test (engine, recording, mixing, project files, export, VST3 hosting) passed before publishing"
+            echo "- Signing: see [docs/SIGNING.md](https://github.com/vfxchris581/Metalidim/blob/v$V/docs/SIGNING.md) (unsigned builds show a security prompt on first launch)"
+          } > notes.md
+          cat notes.md
+          ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Metalidim ${{ needs.check.outputs.version }}
+          tag_name: v${{ needs.check.outputs.version }}
+          body_path: notes.md
+          files: dist/*

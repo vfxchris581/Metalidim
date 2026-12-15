@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
-project(Metalidim VERSION 0.1.0 LANGUAGES C CXX)
+# One version for every platform and artefact: edit the VERSION file.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" METALIDIM_VERSION_FILE LIMIT_COUNT 1)
+project(Metalidim VERSION ${METALIDIM_VERSION_FILE} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

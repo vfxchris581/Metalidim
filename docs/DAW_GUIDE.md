@@ -39,11 +39,11 @@ Ableton Live's support for MIDI coming out of a plugin is limited. The reliable 
 2. Load your drum library and set its **MIDI input port** to the same number.
 3. Or drag MIDI from Metalidim onto the Playlist / Piano roll.
 
-## Standalone app
-Options → Audio/MIDI Settings → choose a **MIDI output** (IAC Driver on macOS, loopMIDI on Windows, or a hardware port) and point Superior Drummer 3 / SSD5 standalone at it. **Play** / **Stop** / **Space** control playback.
+## The Metalidim application
+The application has the drum generator built in: add a **drum generator track** and, if you like, load Superior Drummer 3, SSD5 or another VST3 drum instrument on it (see [STUDIO.md](STUDIO.md)). To drive an external program or hardware instead, choose **Options > MIDI Output** (IAC Driver on macOS, loopMIDI on Windows, or a hardware port) and turn on *Send MIDI to the MIDI output* in the track's ≡ menu.
 
 ## Saving
-Everything is saved inside the DAW project: the generated song, your edits, the drum map, mute/solo, sync options and parameters. Projects can also be saved as `.mdm` files (Project menu) and opened in either the plugin or the standalone app.
+Everything is saved inside the DAW project: the generated song, your edits, the drum map, mute/solo, sync options and parameters. Projects can also be saved as `.mdm` files (Project menu) and opened in the plugin or on the Drum Generator page of the application.
 
 ## Automation
 These parameters are automatable: intensity, groove complexity, technical difficulty, double bass, blast beats, snare complexity, cymbal activity, tom activity, fill frequency/length/intensity/complexity, humanization, tightness, velocity variation, timing variation, preview-kit volume. Automation changes the settings for the **next** generation or variation. It never rewrites a part while it is playing.
