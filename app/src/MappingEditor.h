@@ -24,6 +24,8 @@ private:
     mdm::DrumMap working;
     std::vector<mdm::DrumMap> presets;
     juce::ComboBox presetBox;
+    juce::TextEditor search;
+    juce::TextButton importDaw{"Import DAW Map..."};
     juce::TextEditor nameEditor;
     juce::Slider channel;
     juce::ListBox list;

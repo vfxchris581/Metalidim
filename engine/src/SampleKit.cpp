@@ -132,10 +132,12 @@ std::optional<SampleGuess> guessSample(const std::string& pathOrName) {
 
     if (has({"china", "chinese", "chna"})) art = A::China;
     else if (has({"stack", "stax", "stacker"})) art = A::Stack;
+    else if (has({"ride", "rd", "rde"}) && has({"crash"}) && !has({"edge", "bell", "bow"})) art = A::RideEdge;  // "crash ride"
     else if (has({"splash", "spl"}) && !hatWord) art = A::Splash;
     else if (hatWord) {
-        if (has({"splash", "spl"})) art = A::HiHatPedalSplash;
-        else if (has({"pedal", "foot", "chick", "ped"})) art = A::HiHatPedal;
+        const bool pedal = has({"pedal", "foot", "chick", "ped"});
+        if (has({"splash", "spl"}) || (pedal && has({"open", "opn", "loose"}))) art = A::HiHatPedalSplash;
+        else if (pedal) art = A::HiHatPedal;
         else if (has({"open", "opn", "half", "loose", "op"})) art = A::HiHatOpen;
         else if (has({"tight", "tgt"})) art = A::HiHatTight;
         else art = A::HiHatClosed;

@@ -2,7 +2,9 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include "MapMenu.h"
 #include "Theme.h"
+#include "metalidim/DrumMapImport.h"
 
 using namespace mdm;
 
@@ -71,11 +73,43 @@ private:
 
 MappingEditor::MappingEditor(AppState& s, std::function<void(Articulation, int)> a) : state(s), audition(std::move(a)) {
     presets = state.availableMaps();
-    for (size_t i = 0; i < presets.size(); ++i)
-        presetBox.addItem(juce::String(presets[i].name) + (presets[i].isFactory ? "" : "  (user)"), static_cast<int>(i) + 1);
+    fillMapCombo(presetBox, presets, state.map.id);
+    presetBox.setTextWhenNothingSelected("Choose a drum library...");
     presetBox.onChange = [this] {
-        const int i = presetBox.getSelectedItemIndex();
-        if (i >= 0) loadInto(presets[static_cast<size_t>(i)]);
+        const int id = presetBox.getSelectedId();
+        if (id >= 1 && id <= static_cast<int>(presets.size())) loadInto(presets[static_cast<size_t>(id - 1)]);
+    };
+    search.setTextToShowWhenEmpty("Search " + juce::String(presets.size()) + " libraries...", theme::textDim);
+    search.onTextChange = [this] {
+        const int n = fillMapCombo(presetBox, presets, working.id, search.getText().trim());
+        if (n > 0 && search.getText().isNotEmpty()) presetBox.showPopup();
+    };
+    importDaw.setTooltip("Import a drum map your DAW or library already has: Cubase/Nuendo .drm, Studio One .pitchlist, "
+                         "Reaper note names .txt, CSV, or a Metalidim .mdmap");
+    importDaw.onClick = [this] {
+        chooser = std::make_unique<juce::FileChooser>("Import a drum map", juce::File(), "*.drm;*.pitchlist;*.txt;*.csv;*.mdmap;*.json");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            try {
+                if (f.hasFileExtension("mdmap") || f.hasFileExtension("json")) {
+                    auto m = loadDrumMap(f.getFullPathName().toStdString());
+                    m.isFactory = false;
+                    loadInto(m);
+                    return;
+                }
+                auto r = importDrumMapFile(f.getFullPathName().toStdString());
+                r.map.id = juce::File::createLegalFileName(juce::String(r.map.name).toLowerCase().replaceCharacter(' ', '-')).toStdString();
+                loadInto(r.map);
+                juce::String msg = "Recognised " + juce::String(r.used.size()) + " drums from " + f.getFileName() + ":\n";
+                for (const auto& u : r.used) msg << "  " << juce::String(u) << "\n";
+                if (!r.ignored.empty()) msg << "\nNot used (" << static_cast<int>(r.ignored.size()) << "): percussion, aux and unknown names.";
+                msg << "\n\nPress Test on each drum to confirm, then Save to My Maps.";
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Imported drum map", msg);
+            } catch (const std::exception& e) {
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Import drum map", e.what());
+            }
+        });
     };
     nameEditor.onTextChange = [this] { working.name = nameEditor.getText().toStdString(); };
     channel.setSliderStyle(juce::Slider::IncDecButtons);
@@ -94,9 +128,7 @@ MappingEditor::MappingEditor(AppState& s, std::function<void(Articulation, int)>
         }
         if (state.saveUserMap(working)) {
             presets = state.availableMaps();
-            presetBox.clear(juce::dontSendNotification);
-            for (size_t i = 0; i < presets.size(); ++i)
-                presetBox.addItem(juce::String(presets[i].name) + (presets[i].isFactory ? "" : "  (user)"), static_cast<int>(i) + 1);
+            fillMapCombo(presetBox, presets, working.id);
             state.setMap(working);
         } else {
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Save map", state.lastError);
@@ -125,12 +157,11 @@ MappingEditor::MappingEditor(AppState& s, std::function<void(Articulation, int)>
     warnings.setFont(juce::FontOptions(12.0f));
     sourceLabel.setColour(juce::Label::textColourId, theme::textDim);
     sourceLabel.setFont(juce::FontOptions(11.0f));
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&presetBox, &nameEditor, &channel, &list, &apply, &saveBtn, &importBtn,
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&presetBox, &search, &importDaw, &nameEditor, &channel, &list, &apply, &saveBtn, &importBtn,
                                                                      &exportBtn, &downBtn, &upBtn, &warnings, &sourceLabel})
         addAndMakeVisible(c);
     loadInto(state.map);
-    for (size_t i = 0; i < presets.size(); ++i) if (presets[i].id == state.map.id) presetBox.setSelectedItemIndex(static_cast<int>(i), juce::dontSendNotification);
-    setSize(720, 640);
+    setSize(820, 660);
 }
 
 void MappingEditor::loadInto(const DrumMap& m) {
@@ -161,10 +192,15 @@ void MappingEditor::paint(juce::Graphics& g) { g.fillAll(theme::panel); }
 
 void MappingEditor::resized() {
     auto r = getLocalBounds().reduced(12);
+    auto searchRow = r.removeFromTop(28);
+    importDaw.setBounds(searchRow.removeFromRight(150));
+    searchRow.removeFromRight(8);
+    search.setBounds(searchRow.removeFromLeft(220));
+    searchRow.removeFromLeft(8);
+    presetBox.setBounds(searchRow);
+    r.removeFromTop(6);
     auto top = r.removeFromTop(28);
-    presetBox.setBounds(top.removeFromLeft(260));
-    top.removeFromLeft(8);
-    nameEditor.setBounds(top.removeFromLeft(200));
+    nameEditor.setBounds(top.removeFromLeft(300));
     top.removeFromLeft(8);
     channel.setBounds(top.removeFromLeft(110));
     r.removeFromTop(4);

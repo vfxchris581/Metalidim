@@ -21,7 +21,7 @@ There is **one shared C++ generation engine**. The VST3 plugin, the standalone a
 | Variations | Per section: new variation, heavier, faster, more technical, more double bass, more blasts, change cymbals, more fills, more human, simplify, alternative. The rest of the song is left untouched |
 | Drummer physics | Two hands, two feet. Limits for stroke rate, double strokes, gravity rolls, travel time between drums, and the hi-hat foot vs. second kick pedal (with drop-clutch option). Four skill levels: Intermediate, Advanced, Professional, Extreme Technical |
 | Humanization | Metric accents, hand and foot balance, fatigue in long double-bass runs, correlated dynamics, groove feel per instrument, shared tempo drift, per-limb drift, and jitter that tightens in fast passages. The Tightness control goes from perfectly quantized to loose. It never reorders strokes or makes the playing sloppy |
-| Drum maps | Superior Drummer 3, Steven Slate Drums 5/5.5, RS Drums (Monarch) and General MIDI. Every note is editable; maps can be saved, imported/exported and transposed, and each articulation has a test button. Unmapped articulations fall back sensibly |
+| Drum maps | 150 libraries grouped by maker with search: Superior Drummer 3, EZdrummer, SSD5, RS Drums, Bogren Digital, GetGood Drums, MixWave, Kontakt libraries (Studio Drummer, Abbey Road, Butch Vig), BFD3, Addictive Drums, Ugritone, MODO Drum (GM) and more. **Import DAW Map** reads Cubase .drm, Studio One .pitchlist, Reaper and CSV note lists. Every note is editable; maps can be saved, imported/exported and transposed, and each articulation has a test button. Unmapped articulations fall back sensibly |
 | MIDI editor | Drum grid with mute/solo, velocity lane, ghost-note display, multi-select, rubber band, move, add/delete, copy/paste, quantize with strength, re-humanize selection, note length, grid resolution, zoom/scroll, undo/redo |
 | Export | Type 0/1, split kick/snare/hi-hat/cymbal/tom tracks, quantized or performed, whole song / section / fill / one instrument group, tempo and meter maps. **Drag and drop** straight into the DAW |
 | Sounds | Built-in synthesized metal kit (modal drums, metallic cymbals, room) and **your own samples**: import a folder (auto-mapped by file name), drag files onto drums, velocity layers, round robins, gain/pan/tune/decay, chokes. See [docs/KITS.md](docs/KITS.md) |
@@ -68,6 +68,7 @@ metalidim list genres|grooves|blasts|kicks|fills|maps|ops
 - [Using Metalidim in Cubase, Nuendo, Studio One, Reaper, Ableton Live, FL Studio](docs/DAW_GUIDE.md)
 - [Drum sounds: built-in kit and importing your own samples](docs/KITS.md)
 - [Drum maps: sources and verification](docs/MAPPINGS.md)
+- [Third-party material](docs/THIRD_PARTY.md)
 - [Architecture and generation engine](docs/ARCHITECTURE.md)
 - [Testing and validation status](docs/TESTING.md)
 

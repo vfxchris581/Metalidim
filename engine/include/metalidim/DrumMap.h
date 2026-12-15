@@ -19,6 +19,7 @@ class DrumMap {
 public:
     std::string id;           // "superior3", "ssd5", "rsdrums_monarch", "gm", or a user id
     std::string name;
+    std::string vendor = "My Maps";   // groups maps in menus ("Toontrack", "GetGood Drums", ...)
     std::string description;
     std::string source;       // where the factory notes come from
     int channel = 10;         // 1-based MIDI channel
@@ -41,7 +42,7 @@ public:
     Json toJson() const;
     static DrumMap fromJson(const Json& j);     // throws JsonError on malformed input
 
-    static std::vector<DrumMap> factoryMaps();
+    static const std::vector<DrumMap>& factoryMaps();  // General MIDI + 159 library layouts
     static DrumMap factory(const std::string& id);  // throws std::out_of_range for unknown ids
     static std::vector<std::string> factoryIds();
 };

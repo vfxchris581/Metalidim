@@ -1,6 +1,7 @@
 #include "PluginEditor.h"
 
 #include "KitEditor.h"
+#include "MapMenu.h"
 #include "MappingEditor.h"
 #include "metalidim/Analysis.h"
 #include "metalidim/Midi.h"
@@ -79,7 +80,7 @@ MetalidimEditor::MetalidimEditor(MetalidimProcessor& p)
     kitVolume.setTooltip("Preview kit volume");
     kitVolumeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.params, "previewVolume", kitVolume);
     mapBox.onChange = [this] {
-        const int i = mapBox.getSelectedItemIndex();
+        const int i = mapBox.getSelectedId() - 1;
         if (i >= 0 && i < static_cast<int>(maps.size()) && maps[static_cast<size_t>(i)].id != proc.state.map.id) proc.state.setMap(maps[static_cast<size_t>(i)]);
     };
     grid.onAudition = [this](int art, int vel) { proc.audition(static_cast<Articulation>(art), vel); };
@@ -103,18 +104,17 @@ MetalidimEditor::~MetalidimEditor() {
 }
 
 void MetalidimEditor::refreshMapBox() {
+    // Rebuild only when the map or the set of user maps changed (this runs on every state change).
+    const auto userCount = proc.state.mapsDir().getNumberOfChildFiles(juce::File::findFiles, "*.mdmap");
+    const auto key = proc.state.map.id + "|" + proc.state.map.name + "|" + std::to_string(userCount);
+    if (key == mapBoxKey) return;
+    mapBoxKey = key;
     maps = proc.state.availableMaps();
-    mapBox.clear(juce::dontSendNotification);
     bool found = false;
-    for (size_t i = 0; i < maps.size(); ++i) {
-        mapBox.addItem(juce::String(maps[i].name), static_cast<int>(i) + 1);
-        if (maps[i].id == proc.state.map.id && !found) { mapBox.setSelectedItemIndex(static_cast<int>(i), juce::dontSendNotification); found = true; }
-    }
-    if (!found) {
-        maps.push_back(proc.state.map);
-        mapBox.addItem(juce::String(proc.state.map.name) + " (project)", static_cast<int>(maps.size()));
-        mapBox.setSelectedItemIndex(static_cast<int>(maps.size()) - 1, juce::dontSendNotification);
-    }
+    for (const auto& m : maps) if (m.id == proc.state.map.id) found = true;
+    if (!found) maps.push_back(proc.state.map);  // a map that came with the project
+    fillMapCombo(mapBox, maps, proc.state.map.id);
+    mapBox.setTooltip(juce::String(proc.state.map.name) + " - MIDI notes for your drum library (MIDI out, drag and export)");
 }
 
 void MetalidimEditor::refreshKitBox() {

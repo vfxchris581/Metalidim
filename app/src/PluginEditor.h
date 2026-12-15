@@ -51,6 +51,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> kitVolumeAttachment;
     juce::Label hostInfo, titleLabel;
     std::vector<mdm::DrumMap> maps;
+    std::string mapBoxKey;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Component::SafePointer<juce::DialogWindow> mapWindow, kitWindow;
     juce::Array<juce::File> kitFiles;

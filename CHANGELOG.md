@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- 150 factory drum maps grouped by maker, with search: Toontrack, Slate, Room Sound (RS Drums, Kurt Ballou, Blasting Room), Bogren Digital, GetGood Drums, MixWave, Native Instruments Kontakt libraries, BFD3, Addictive Drums 2, Ugritone, Odeholm, e-kits and more. IK Multimedia MODO Drum is included as a GM layout (unverified).
+- Import DAW Map: Cubase `.drm`, Studio One `.pitchlist`, Reaper note names and CSV are turned into a Metalidim map by drum name.
+- Sample auto-mapping recognises more hat-pedal and ride-crash names.
+
 ## 0.2.0
 - Rebuilt built-in kit: modal synthesis (pitch-swept kick with beater click, tuned snare shell modes + snare wires, rimshot/ghost/cross-stick, inharmonic toms), metallic hi-hats, partial-cloud cymbals, chokes, room ambience, measured mix balance, output safety limiter.
 - Sample kits: import a folder auto-mapped by file name, drag-and-drop samples per drum, velocity layers, round robins, gain/pan/tune/decay, FLAC/WAV/AIFF, `.mdmkit` files, saved in DAW state.

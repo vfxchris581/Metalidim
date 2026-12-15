@@ -13,14 +13,19 @@ using namespace mdm;
 
 TEST("drum maps: factory presets are complete and internally consistent") {
     auto maps = DrumMap::factoryMaps();
-    CHECK(maps.size() >= 4);
+    CHECK(maps.size() >= 140);
+    std::set<std::string> ids;
+    for (const auto& m : maps) CHECK_MSG(ids.insert(m.id).second, "duplicate map id " << m.id);
     for (const auto& m : maps) {
         CHECK_MSG(m.validate().empty(), m.id << ": " << (m.validate().empty() ? "" : m.validate()[0]));
-        // Every articulation resolves to some note, except chokes (which a library may not have).
+        // The core kit always resolves; optional pieces (pedal, chokes) may be absent in a layout.
         for (int i = 0; i < kArticulationCount; ++i) {
             auto a = static_cast<Articulation>(i);
-            if (a == Articulation::Crash1Choke || a == Articulation::Crash2Choke) continue;
-            CHECK_MSG(m.noteFor(a) >= 0 && m.noteFor(a) <= 127, m.id << " " << articulationName(a));
+            const int n = m.noteFor(a);
+            CHECK_MSG(n >= -1 && n <= 127, m.id << " " << articulationName(a));
+            const bool optional = a == Articulation::Crash1Choke || a == Articulation::Crash2Choke ||
+                                  a == Articulation::HiHatPedal || a == Articulation::HiHatPedalSplash;
+            if (!optional) CHECK_MSG(n >= 0, m.id << " " << articulationName(a) << " has no note");
         }
         CHECK(m.channel == 10);
     }
@@ -47,7 +52,7 @@ TEST("drum maps: verified factory notes from published maps") {
     CHECK_EQ(rs.noteFor(Articulation::RideEdge), rs.noteFor(Articulation::RideBow));
     CHECK_EQ(sd.noteFor(Articulation::Splash), sd.noteFor(Articulation::Crash1));
     CHECK_EQ(sd.noteFor(Articulation::Stack), sd.noteFor(Articulation::China));
-    CHECK_EQ(sd.noteFor(Articulation::Crash1Choke), -1);
+    CHECK_EQ(sd.noteFor(Articulation::Crash1Choke), 83);  // Crash 1 mute in the SD3 layout
     CHECK_THROWS(DrumMap::factory("nope"));
 }
 
