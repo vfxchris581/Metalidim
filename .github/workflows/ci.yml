@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  engine:
+    name: Engine + tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMETALIDIM_BUILD_TESTS=ON -DMETALIDIM_BUILD_CLI=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Upload command-line tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: metalidim-cli-${{ matrix.os }}
+          path: |
+            build/cli/metalidim
+            build/cli/Release/metalidim.exe
+          if-no-files-found: ignore

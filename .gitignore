@@ -1,0 +1,14 @@
+build/
+build-*/
+out/
+cmake-build-*/
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store
+Testing/
+*.mid
+*.mdm
+!examples/*.mid
+!examples/*.mdm
