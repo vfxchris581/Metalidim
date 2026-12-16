@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 — Studio One workflow
+
+- Studio One tool set: Arrow (1), Range (2), Split (3), Eraser (4), Paint (5), Mute (6), Bend (7, reserved), Listen (8).
+- Studio One layout: tool bar on top, transport at the bottom, Inspector on the left (F4), Editor (F2) and Console (F3) docked at the bottom.
+- Studio One key commands for editing, selection, nudging, quantize, zoom, transport, tracks and views; the menus show every shortcut.
+- Studio One mouse behaviour: Shift-drag ignores snap, Alt-drag copies, Ctrl/Cmd-click adds to selection, wheel zoom on the ruler, Ctrl/Cmd+wheel track height, event volume handle, fades and trims.
+- Generated drums become editable parts automatically when you edit them (or Track > Print Drums to Editable Parts).
+- Fix: transport/tool buttons no longer steal the keyboard, so Space and shortcuts always work.
+
 ## 0.5.0
 
 - **Live waveforms while recording:** armed tracks show the take growing in red, with the incoming audio waveform drawn as it records.

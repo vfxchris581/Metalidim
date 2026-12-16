@@ -2,6 +2,7 @@
 
 #include "../src/PluginProcessor.h"
 #include "BuiltinInstruments.h"
+#include "../src/Theme.h"
 #include "metalidim/Midi.h"
 
 namespace daw {
@@ -83,6 +84,7 @@ void Session::rebuildSnapshot() {
         if (t.instrument && t.instrument->processor) n.instrument = {t.instrument->processor, t.instrument->bypass};
         for (const auto& i : t.inserts) if (i && i->processor) n.inserts.push_back({i->processor, i->bypass});
         n.generator = t.generator;
+        if (t.generator) t.generator->followHost = t.generatorOn;
         n.rt = t.runtime;
         s->anySolo = s->anySolo || t.solo;
         s->tracks.push_back(std::move(n));
@@ -553,6 +555,118 @@ bool Session::glueClips(int ti, std::vector<int> idx, juce::String& error) {
     t->clips.push_back(std::make_shared<Clip>(merged));
     changed();
     return true;
+}
+
+bool Session::printGenerator(int ti, juce::String& error) {
+    auto* t = track(ti);
+    if (!t || !t->generator) { error = "Not a drum generator track"; return false; }
+    const auto& song = t->generator->state.song;
+    if (song.sections.empty()) { error = "The drum generator has no song yet"; return false; }
+    mdm::MidiExportOptions opt;
+    opt.format = 0;
+    const auto bytes = mdm::exportMidi(song, t->generator->state.map, opt);
+    juce::MemoryInputStream in(bytes.data(), bytes.size(), false);
+    juce::MidiFile mf;
+    if (!mf.readFrom(in)) { error = "Could not read the generated MIDI"; return false; }
+    const int ppq = mf.getTimeFormat() > 0 ? mf.getTimeFormat() : 960;
+    std::vector<MidiNote> all;
+    for (int tr = 0; tr < mf.getNumTracks(); ++tr) {
+        juce::MidiMessageSequence seq(*mf.getTrack(tr));
+        seq.updateMatchedPairs();
+        for (int i = 0; i < seq.getNumEvents(); ++i) {
+            const auto* e = seq.getEventPointer(i);
+            if (!e->message.isNoteOn()) continue;
+            MidiNote n;
+            n.start = e->message.getTimeStamp() / ppq;
+            n.length = std::max(1.0 / 64, (e->noteOffObject ? e->noteOffObject->message.getTimeStamp() / ppq : n.start + 0.1) - n.start);
+            n.note = e->message.getNoteNumber();
+            n.velocity = e->message.getVelocity();
+            n.channel = e->message.getChannel();
+            all.push_back(n);
+        }
+    }
+    checkpoint("Print drums to parts");
+    for (size_t i = 0; i < song.sections.size(); ++i) {
+        const double s0 = static_cast<double>(song.sectionStart(i)) / mdm::kPPQ;
+        const double s1 = s0 + static_cast<double>(song.sectionLength(i)) / mdm::kPPQ;
+        auto c = std::make_shared<Clip>();
+        c->kind = Clip::Kind::Midi;
+        const auto& sec = song.sections[i];
+        c->name = sec.name.empty() ? juce::String(mdm::sectionTypeName(sec.type)) : juce::String(sec.name);
+        c->start = s0;
+        c->length = s1 - s0;
+        c->colour = theme::forSection(static_cast<int>(sec.type));
+        for (auto n : all)
+            if (n.start >= s0 - 1e-9 && n.start < s1 - 1e-9) { n.start -= s0; c->notes.push_back(n); }
+        t->clips.push_back(c);
+    }
+    t->generatorOn = false;
+    t->runtime->needAllOff = true;
+    changed();
+    return true;
+}
+
+Clip Session::trimmed(const Clip& c, double a, double b, double bpm) {
+    Clip x = c;
+    const double s = std::max(a, c.start), e = std::min(b, c.end());
+    x.start = s;
+    x.length = std::max(0.0, e - s);
+    if (c.kind == Clip::Kind::Audio) {
+        x.offsetSec = c.offsetSec + (s - c.start) * 60.0 / bpm;
+        x.lengthSec = x.length * 60.0 / bpm;
+        if (s > c.start) x.fadeInSec = 0;
+        if (e < c.end()) x.fadeOutSec = 0;
+    } else {
+        x.notes.clear();
+        for (auto n : c.notes) {
+            const double abs = c.start + n.start;
+            if (abs < s - 1e-9 || abs >= e - 1e-9) continue;
+            n.start = abs - s;
+            n.length = std::min(n.length, e - abs);
+            x.notes.push_back(n);
+        }
+    }
+    return x;
+}
+
+void Session::splitRange(double a, double b, int first, int last) {
+    checkpoint("Split range");
+    for (int ti = std::max(0, first); ti <= last && ti < static_cast<int>(project.tracks.size()); ++ti)
+        for (double at : {b, a})
+            for (int ci = static_cast<int>(project.tracks[static_cast<size_t>(ti)].clips.size()) - 1; ci >= 0; --ci) splitClip(ti, ci, at, false);
+    changed();
+}
+
+void Session::deleteRange(double a, double b, int first, int last) {
+    splitRange(a, b, first, last);  // one undo step: reuse the checkpoint taken by splitRange
+    for (int ti = std::max(0, first); ti <= last && ti < static_cast<int>(project.tracks.size()); ++ti) {
+        auto& clips = project.tracks[static_cast<size_t>(ti)].clips;
+        clips.erase(std::remove_if(clips.begin(), clips.end(), [&](const auto& c) { return c->start >= a - 1e-6 && c->end() <= b + 1e-6; }), clips.end());
+        project.tracks[static_cast<size_t>(ti)].runtime->needAllOff = true;
+    }
+    if (!undoStack.empty()) undoStack.back().first = "Delete range";
+    changed();
+}
+
+void Session::deleteTime(double a, double b) {
+    deleteRange(a, b, 0, static_cast<int>(project.tracks.size()) - 1);
+    for (auto& t : project.tracks)
+        for (auto& c : t.clips)
+            if (c->start >= b - 1e-6) { auto x = std::make_shared<Clip>(*c); x->start -= (b - a); c = x; }
+    if (!undoStack.empty()) undoStack.back().first = "Delete time";
+    changed();
+}
+
+void Session::quantize(int ti, int index, double grid, double strength) {
+    auto* c = clipAt(ti, index);
+    if (!c || c->kind != Clip::Kind::Midi || grid <= 0) return;
+    Clip x = *c;
+    for (auto& n : x.notes) {
+        const double abs = x.start + n.start;
+        const double target = std::round(abs / grid) * grid;
+        n.start = std::max(0.0, n.start + (target - abs) * strength);
+    }
+    replaceClip(ti, index, x);
 }
 
 void Session::stop() {

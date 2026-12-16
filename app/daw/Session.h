@@ -61,6 +61,14 @@ public:
     bool glueClips(int track, std::vector<int> indices, juce::String& error);
     int insertClip(int track, const Clip& c);                    // no checkpoint
     Clip* clipAt(int track, int index);
+    // Drum generator -> editable parts (one per section) on the same track; GEN is switched off.
+    bool printGenerator(int track, juce::String& error);
+    // Range tool operations on [start, end) of tracks first..last.
+    void splitRange(double start, double end, int first, int last);
+    void deleteRange(double start, double end, int first, int last);
+    void deleteTime(double start, double end);  // removes the time on every track and closes the gap
+    static Clip trimmed(const Clip& c, double start, double end, double bpm);  // part of an event inside [start, end)
+    void quantize(int track, int index, double grid, double strength);
     juce::File writeClipMidi(const Clip& c) const;              // temporary .mid for drag-out
     std::shared_ptr<const AudioData> loadAudio(const juce::File& f, juce::String& error);
 

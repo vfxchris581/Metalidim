@@ -475,7 +475,9 @@ void DawEngine::renderSegment(const Snapshot& s, int64_t timeline, int len, bool
         } else {
             if (rolling) clipMidi(t, b0, b1, spb, trackMidi);
             if (t.arm || t.monitor) trackMidi.addEvents(live, inOffset, len, -inOffset);
-            if (t.type == TrackType::Drums && t.generator && t.generatorOn) {
+            // The generator plays its song when GEN is on; with GEN off it still sounds the notes of
+            // the track's parts on Metalidim's kit when there is no instrument plug-in.
+            if (t.type == TrackType::Drums && t.generator && (t.generatorOn || !t.instrument.proc)) {
                 genMidi.clear();
                 genMidi.addEvents(trackMidi, 0, len, 0);
                 genBuf.clear(0, 0, len);

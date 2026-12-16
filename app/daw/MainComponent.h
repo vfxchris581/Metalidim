@@ -78,8 +78,22 @@ private:
     juce::Label tempoLabel{"t", "BPM"}, positionLabel, cpuLabel, deviceLabel, title{"title", "METALIDIM"};
     juce::Slider tempo;
     juce::ComboBox sigBox;
-    juce::TextButton pageBtns[3];
+    juce::TextButton pageBtns[3];  // Edit (F2), Mix (F3), Drums
     juce::TextButton audioBtn{"Audio..."}, clickSetBtn, tunerBtn{"Tuner"};
+    // Studio One style toolbar and transport.
+    std::unique_ptr<juce::Button> toolBtns[8];
+    juce::TextButton snapBtn{"Snap"}, snapEventsBtn{"Events"}, autoscrollBtn{"Autoscroll"}, precountBtn{"Precount"}, inspectorBtn{"Inspector"};
+    juce::TextButton rewindBtn, ffwdBtn;
+    juce::ComboBox gridBox;
+    bool consoleOpen = false;
+    void updateToolbar();
+    void toggleEditor();
+    void toggleConsole();
+    void toggleInspector();
+    void addTrackMenu();
+    void selectTrack(int t);
+    void selectAdjacentEvent(int dir);
+    void setGrid(int index);
 
     ArrangeView arrange;
     MixerPanel mixer;
@@ -92,7 +106,7 @@ private:
     juce::TextButton genPopBtn{"Pop out"}, genBackBtn{"Show the drum generator here"};
     bool generatorPopped = false;
     // Channel strips next to the editors (inspector, note editor, drum generator).
-    bool showInspector = true;
+    bool showInspector = true;  // F4
     std::unique_ptr<ChannelStrip> inspectorStrip, rollStrip, genStrip;
     int stripTrack = -2;
     size_t stripTrackCount = 0;

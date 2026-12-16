@@ -145,3 +145,24 @@ Space play/pause · R record · L loop · C metronome · Home start · Ctrl/Cmd+
 - No automation lanes.
 - No time-stretching: changing the tempo moves audio clips but does not stretch them.
 - Plug-in formats: VST3 only. Audio Units are not hosted.
+
+## Studio One key commands and mouse
+
+| Action | Key |
+|---|---|
+| Tools: Arrow / Range / Split / Eraser / Paint / Mute / Bend / Listen | 1 – 8 |
+| Start/stop · Start · Stop · Record | Space · Enter · Num 0 · Num * |
+| Loop · Loop selection · Locate selection · Return to zero · Click | / · P · L · , · C |
+| Split at cursor · Split range · Split loop | Alt+X · Ctrl+Alt+X · Ctrl+Shift+X |
+| Duplicate · Merge · Mute events · Delete time | D · G · Shift+M · Ctrl+Alt+D |
+| Paste at original position · Move to cursor | Ctrl+Shift+V · Ctrl+L |
+| Deselect all · Invert · Select in loop | Ctrl+D · Ctrl+I · Alt+L |
+| Quantize · Quantize 50% | Q · Alt+Q |
+| Nudge · Nudge bar | Alt+←/→ · Ctrl+Alt+←/→ |
+| Zoom in/out · Vertical · Full · Loop · Selection | E/W · Shift+E/W · Alt+Z · Shift+L · Shift+S |
+| Snap · Autoscroll | N · F |
+| Add track · Remove track · Mute/Solo/Arm/Monitor | T · Shift+T · M/S/R/U |
+| Editor · Console · Inspector · Detached | F2 · F3 · F4 · Ctrl+F2/F3 |
+| Mixdown · Import · Save as | Ctrl+E · Ctrl+Shift+O · Ctrl+Alt+S |
+
+Mouse: Shift-drag ignores snap; Alt-drag copies; Ctrl/Cmd-click adds to the selection; Alt-click with Split cuts all tracks; wheel on the ruler or Alt+wheel zooms; Ctrl/Cmd+wheel changes track height; Shift+wheel scrolls.

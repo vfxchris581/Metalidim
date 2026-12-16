@@ -10,6 +10,11 @@ double snapBeat(double b, double snap) { return snap > 0 ? std::round(b / snap) 
 bool compatible(TrackType a, TrackType b) { return (a == TrackType::Audio) == (b == TrackType::Audio); }
 }  // namespace
 
+const char* ArrangeState::toolName(Tool t) {
+    static const char* names[] = {"Arrow", "Range", "Split", "Eraser", "Paint", "Mute", "Bend", "Listen"};
+    return names[static_cast<int>(t)];
+}
+
 // ------------------------------------------------------------------------------------- Ruler
 
 class ArrangeView::Ruler : public juce::Component {
@@ -71,6 +76,13 @@ public:
         repaint();
     }
     void mouseUp(const juce::MouseEvent&) override { dragLoop = false; repaint(); }
+    // Studio One: the mouse wheel over the timeline zooms horizontally around the mouse.
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override {
+        const double anchor = beatAt(static_cast<float>(e.x));
+        state.pxPerBeat = juce::jlimit(2.0, 400.0, state.pxPerBeat * (w.deltaY > 0 ? 1.15 : 1 / 1.15));
+        state.scroll = std::max(0.0, anchor - e.x / state.pxPerBeat);
+        if (state.repaintAll) state.repaintAll();
+    }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         if (e.y > getHeight() / 2) { session.project.loop = !session.project.loop; session.changed(); }
     }
@@ -140,7 +152,7 @@ public:
         gen.setToggleState(t->generatorOn, juce::dontSendNotification);
         gen.setVisible(t->type == TrackType::Drums);
         volume.setValue(t->volumeDb, juce::dontSendNotification);
-        instrument.setVisible(t->type != TrackType::Audio);
+        instrument.setVisible(t->type != TrackType::Audio && getHeight() >= 66);
         juce::String inst = t->instrument ? (t->instrument->missing.isNotEmpty() ? "Missing: " + t->instrument->name : t->instrument->name)
                                           : (t->type == TrackType::Drums ? juce::String("Metalidim kit") : juce::String("No instrument"));
         instrument.setButtonText(inst);
@@ -170,6 +182,7 @@ public:
         volume.setBounds(row);
         r.removeFromTop(4);
         instrument.setBounds(r.removeFromTop(20));
+        instrument.setVisible(getHeight() >= 66 && session.track(ti) && session.track(ti)->type != TrackType::Audio);
     }
     void mouseDown(const juce::MouseEvent& e) override {
         state.selTrack = ti;
@@ -200,26 +213,25 @@ public:
                 headers.push_back(std::make_unique<Header>(session, state, i));
                 addAndMakeVisible(*headers.back());
             }
-            resized();
         }
+        resized();
         for (auto& h : headers) h->update();
-        // Drop selections that no longer exist.
         auto& sel = state.selection;
         sel.erase(std::remove_if(sel.begin(), sel.end(), [&](const auto& p) { return session.clipAt(p.first, p.second) == nullptr; }), sel.end());
         if (session.clipAt(state.selTrack, state.selClip) == nullptr) state.selClip = -1;
         repaint();
     }
     void resized() override {
-        for (size_t i = 0; i < headers.size(); ++i) headers[i]->setBounds(0, static_cast<int>(i) * kRowH, kHeaderW, kRowH);
+        for (size_t i = 0; i < headers.size(); ++i) headers[i]->setBounds(0, static_cast<int>(i) * state.rowH, kHeaderW, state.rowH);
     }
     float xOf(double beat) const { return kHeaderW + static_cast<float>((beat - state.scroll) * state.pxPerBeat); }
     double beatAt(float x) const { return state.scroll + (x - kHeaderW) / state.pxPerBeat; }
-    int rowAt(int y) const { return y / kRowH; }
+    int rowAt(int y) const { return y / std::max(1, state.rowH); }
     double snapValue(bool bypass) const { return bypass || !state.snapOn ? 0.0 : state.snap; }
 
     juce::Rectangle<float> clipRect(int ti, const Clip& c) const {
         const float x0 = xOf(c.start), x1 = xOf(c.end());
-        return {x0, static_cast<float>(ti * kRowH + 3), std::max(4.0f, x1 - x0), static_cast<float>(kRowH - 7)};
+        return {x0, static_cast<float>(ti * state.rowH + 3), std::max(4.0f, x1 - x0), static_cast<float>(state.rowH - 7)};
     }
     bool isSelected(int ti, int ci) const {
         if (ti == state.selTrack && ci == state.selClip) return true;
@@ -230,12 +242,13 @@ public:
     void paint(juce::Graphics& g) override {
         const auto& p = session.project;
         const int n = static_cast<int>(p.tracks.size());
+        const int rh = state.rowH;
         auto lanes = getLocalBounds().withTrimmedLeft(kHeaderW);
         g.saveState();
         g.reduceClipRegion(lanes);
         for (int i = 0; i < n; ++i) {
             g.setColour((i == state.selTrack ? theme::panelLight : (i % 2 ? theme::panel : theme::bg)).withAlpha(i == state.selTrack ? 0.55f : 0.42f));
-            g.fillRect(kHeaderW, i * kRowH, getWidth() - kHeaderW, kRowH);
+            g.fillRect(kHeaderW, i * rh, getWidth() - kHeaderW, rh);
         }
         const double bar = p.beatsPerBar();
         const double gridStep = state.snapOn && state.snap > 0 && state.snap * state.pxPerBeat >= 6 ? state.snap : 1.0;
@@ -253,16 +266,24 @@ public:
         for (int i = 0; i < n; ++i) {
             const auto& t = p.tracks[static_cast<size_t>(i)];
             g.setColour(theme::outline.withAlpha(0.7f));
-            g.fillRect(kHeaderW, (i + 1) * kRowH - 1, getWidth() - kHeaderW, 1);
-            if (t.generator) paintGenerator(g, i, t);
+            g.fillRect(kHeaderW, (i + 1) * rh - 1, getWidth() - kHeaderW, 1);
+            if (t.generator && t.generatorOn) paintGenerator(g, i, t);
             for (size_t c = 0; c < t.clips.size(); ++c) paintClip(g, i, *t.clips[c], isSelected(i, static_cast<int>(c)));
         }
         paintRecording(g);
+        if (state.range.active || dragMode == Mode::Range) {
+            const auto& r = state.range;
+            auto area = juce::Rectangle<float>(xOf(r.start), static_cast<float>(r.firstTrack * rh), xOf(r.end) - xOf(r.start), static_cast<float>((r.lastTrack - r.firstTrack + 1) * rh));
+            g.setColour(juce::Colours::white.withAlpha(0.16f));
+            g.fillRect(area);
+            g.setColour(juce::Colours::white.withAlpha(0.8f));
+            g.drawRect(area, 1.0f);
+        }
         if (n == 0 || dropHighlight) {
             g.setColour(theme::textDim);
             g.setFont(juce::FontOptions(14.0f));
-            g.drawText(n == 0 ? "Add a track from the Track menu, or drop audio / MIDI files here" : "Drop to import",
-                       lanes.withTop(n * kRowH).withHeight(60), juce::Justification::centred);
+            g.drawText(n == 0 ? "Press T to add a track, or drop audio / MIDI files here" : "Drop to import",
+                       lanes.withTop(n * rh).withHeight(60), juce::Justification::centred);
         }
         if (dragMode == Mode::Band) {
             g.setColour(theme::accent2.withAlpha(0.12f));
@@ -270,11 +291,11 @@ public:
             g.setColour(theme::accent2.withAlpha(0.8f));
             g.drawRect(band, 1.0f);
         }
-        if (state.tool == ArrangeState::Tool::Razor && hoverBeat >= 0 && hoverRow >= 0 && hoverRow < n) {
+        if (state.tool == ArrangeState::Tool::Split && hoverBeat >= 0 && hoverRow >= 0 && hoverRow < n) {
             g.setColour(juce::Colours::white);
             const float x = xOf(hoverBeat);
-            if (hoverAll) g.fillRect(x, 0.0f, 1.5f, static_cast<float>(n * kRowH));
-            else g.fillRect(x, static_cast<float>(hoverRow * kRowH), 1.5f, static_cast<float>(kRowH));
+            if (hoverAll) g.fillRect(x, 0.0f, 1.5f, static_cast<float>(n * rh));
+            else g.fillRect(x, static_cast<float>(hoverRow * rh), 1.5f, static_cast<float>(rh));
         }
         if (snapLine >= 0) {
             g.setColour(theme::evil);
@@ -297,7 +318,7 @@ public:
         for (int i = 0; i < static_cast<int>(session.project.tracks.size()); ++i) {
             const auto& t = session.project.tracks[static_cast<size_t>(i)];
             if (!t.arm) continue;
-            auto r = juce::Rectangle<float>(xOf(b0), static_cast<float>(i * kRowH + 3), xOf(b1) - xOf(b0), static_cast<float>(kRowH - 7));
+            auto r = juce::Rectangle<float>(xOf(b0), static_cast<float>(i * state.rowH + 3), xOf(b1) - xOf(b0), static_cast<float>(state.rowH - 7));
             g.setColour(juce::Colour(0xffff2a2a).withAlpha(0.22f));
             g.fillRoundedRectangle(r, 3);
             auto head = r.removeFromTop(14);
@@ -329,7 +350,7 @@ public:
     void paintGenerator(juce::Graphics& g, int row, const Track& t) {
         const auto& song = t.generator->state.song;
         const float alpha = t.generatorOn && !t.mute ? 1.0f : 0.4f;
-        const float top = static_cast<float>(row * kRowH + 3), h = static_cast<float>(kRowH - 7);
+        const float top = static_cast<float>(row * state.rowH + 3), h = static_cast<float>(state.rowH - 7);
         static const mdm::TrackGroup order[] = {mdm::TrackGroup::Cymbals, mdm::TrackGroup::HiHat, mdm::TrackGroup::Toms, mdm::TrackGroup::Snare, mdm::TrackGroup::Kick};
         for (size_t i = 0; i < song.sections.size(); ++i) {
             const double s0 = static_cast<double>(song.sectionStart(i)) / mdm::kPPQ;
@@ -425,7 +446,7 @@ public:
     }
 
     // ------------------------------------------------------------------ mouse
-    enum class Mode { None, Move, Resize, TrimStart, FadeIn, FadeOut, Band, Draw };
+    enum class Mode { None, Move, Resize, TrimStart, FadeIn, FadeOut, Volume, Band, Draw, Range, Erase, MuteSweep, Listen };
     bool hitClip(juce::Point<int> p, int& ti, int& ci, Mode& hitMode) const {
         ti = rowAt(p.y);
         const auto* t = ti >= 0 && ti < static_cast<int>(session.project.tracks.size()) ? &session.project.tracks[static_cast<size_t>(ti)] : nullptr;
@@ -437,46 +458,67 @@ public:
             ci = i;
             const bool audio = c.kind == Clip::Kind::Audio;
             const double bps = session.project.bpm / 60.0;
-            if (audio && p.y < r.getY() + 20 && std::abs(p.x - xOf(c.start + c.fadeInSec * bps)) < 6 && isSelected(ti, i)) hitMode = Mode::FadeIn;
-            else if (audio && p.y < r.getY() + 20 && std::abs(p.x - xOf(c.end() - c.fadeOutSec * bps)) < 6 && isSelected(ti, i)) hitMode = Mode::FadeOut;
+            const bool top = p.y < r.getY() + 18;
+            if (audio && top && std::abs(p.x - xOf(c.start + c.fadeInSec * bps)) < 6) hitMode = Mode::FadeIn;
+            else if (audio && top && std::abs(p.x - xOf(c.end() - c.fadeOutSec * bps)) < 6) hitMode = Mode::FadeOut;
+            else if (audio && top && std::abs(p.x - r.getCentreX()) < 6) hitMode = Mode::Volume;
             else if (p.x > r.getRight() - 7) hitMode = Mode::Resize;
-            else if (p.x < r.getX() + 7 && audio) hitMode = Mode::TrimStart;
+            else if (p.x < r.getX() + 7) hitMode = Mode::TrimStart;
             else hitMode = Mode::Move;
             return true;
         }
         return false;
     }
+    bool overGenerator(int ti, double beat) const {
+        const auto* t = ti >= 0 && ti < static_cast<int>(session.project.tracks.size()) ? &session.project.tracks[static_cast<size_t>(ti)] : nullptr;
+        return t && t->generator && t->generatorOn && !t->generator->state.song.sections.empty() && beat >= 0 &&
+               beat < static_cast<double>(t->generator->state.song.totalLength()) / mdm::kPPQ;
+    }
     void mouseMove(const juce::MouseEvent& e) override {
+        using T = ArrangeState::Tool;
         hoverBeat = -1;
-        if (state.tool == ArrangeState::Tool::Razor) {
+        if (state.tool == T::Split) {
             hoverRow = rowAt(e.y);
-            hoverAll = e.mods.isShiftDown();
-            hoverBeat = std::max(0.0, snapBeat(beatAt(static_cast<float>(e.x)), snapValue(e.mods.isAltDown())));
+            hoverAll = e.mods.isAltDown();
+            hoverBeat = std::max(0.0, snapBeat(beatAt(static_cast<float>(e.x)), snapValue(e.mods.isShiftDown())));
             setMouseCursor(juce::MouseCursor::IBeamCursor);
             repaint();
             return;
         }
+        if (state.tool == T::Range) { setMouseCursor(juce::MouseCursor::IBeamCursor); return; }
+        if (state.tool == T::Eraser || state.tool == T::Mute) { setMouseCursor(juce::MouseCursor::PointingHandCursor); return; }
+        if (state.tool == T::Paint) { setMouseCursor(juce::MouseCursor::CrosshairCursor); return; }
+        if (state.tool == T::Listen) { setMouseCursor(juce::MouseCursor::PointingHandCursor); return; }
         int ti, ci;
         Mode m;
-        using T = ArrangeState::Tool;
-        if (state.tool == T::Eraser || state.tool == T::Mute || state.tool == T::Glue) { setMouseCursor(juce::MouseCursor::PointingHandCursor); return; }
-        if (state.tool == T::Pencil) { setMouseCursor(juce::MouseCursor::CrosshairCursor); return; }
         if (hitClip(e.getPosition(), ti, ci, m))
-            setMouseCursor(m == Mode::Move ? juce::MouseCursor::DraggingHandCursor : (m == Mode::FadeIn || m == Mode::FadeOut) ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::LeftRightResizeCursor);
+            setMouseCursor(m == Mode::Move ? juce::MouseCursor::NormalCursor
+                           : m == Mode::Volume ? juce::MouseCursor::UpDownResizeCursor
+                           : (m == Mode::FadeIn || m == Mode::FadeOut) ? juce::MouseCursor::CrosshairCursor
+                                                                         : juce::MouseCursor::LeftRightResizeCursor);
         else setMouseCursor(juce::MouseCursor::NormalCursor);
     }
     void mouseExit(const juce::MouseEvent&) override { hoverBeat = -1; repaint(); }
 
-    void select(int ti, int ci, bool add) {
-        if (!add) state.selection.clear();
+    void select(int ti, int ci, bool toggle) {
+        if (!toggle) state.selection.clear();
         if (ci >= 0) {
             const auto p = std::make_pair(ti, ci);
             auto it = std::find(state.selection.begin(), state.selection.end(), p);
-            if (add && it != state.selection.end()) state.selection.erase(it);
+            if (toggle && it != state.selection.end()) state.selection.erase(it);
             else if (it == state.selection.end()) state.selection.push_back(p);
         }
         state.selTrack = ti;
         state.selClip = ci;
+    }
+
+    // Turns the generated song of a drum track into editable parts the first time a tool edits it.
+    bool printIfGenerator(int ti, double beat) {
+        if (!overGenerator(ti, beat)) return false;
+        juce::String err;
+        if (!session.printGenerator(ti, err)) { if (session.onMessage) session.onMessage(err); return false; }
+        if (session.onMessage) session.onMessage("Drum generator printed to editable parts, one per section (GEN turned off). Re-print from the track menu after regenerating.");
+        return true;
     }
 
     void mouseDown(const juce::MouseEvent& e) override {
@@ -485,45 +527,55 @@ public:
         external = false;
         checkpointed = false;
         snapLine = -1;
+        touched.clear();
         int ti = rowAt(e.y), ci = -1;
+        const double beat = std::max(0.0, beatAt(static_cast<float>(e.x)));
+        using T = ArrangeState::Tool;
+        if (e.x >= kHeaderW && state.tool != T::Listen && state.tool != T::Range && !e.mods.isPopupMenu()) printIfGenerator(ti, beat);
         Mode m = Mode::None;
         const bool hit = hitClip(e.getPosition(), ti, ci, m);
         const bool validTrack = ti >= 0 && ti < static_cast<int>(session.project.tracks.size());
         if (validTrack) state.selTrack = ti;
-        const double beat = std::max(0.0, beatAt(static_cast<float>(e.x)));
-        using T = ArrangeState::Tool;
         if (e.mods.isPopupMenu()) {
             if (hit) { if (!isSelected(ti, ci)) select(ti, ci, false); clipMenu(ti, ci); }
-            else if (validTrack && session.track(ti)->type != TrackType::Audio) laneMenu(ti, beat);
+            else if (validTrack) laneMenu(ti, beat);
             if (state.repaintAll) state.repaintAll();
             return;
         }
+        if (state.tool != T::Range && !e.mods.isShiftDown()) state.range.active = false;
         switch (state.tool) {
-            case T::Razor:
-                if (e.mods.isShiftDown()) {
-                    const int n = session.splitAll(snapBeat(beat, snapValue(e.mods.isAltDown())), false);
-                    juce::ignoreUnused(n);
-                } else if (hit) {
-                    session.splitClip(ti, ci, snapBeat(beat, snapValue(e.mods.isAltDown())));
-                }
+            case T::Range:
+                dragMode = Mode::Range;
+                rangeAnchorBeat = snapBeat(beat, snapValue(e.mods.isShiftDown()));
+                rangeAnchorTrack = std::max(0, std::min(ti, static_cast<int>(session.project.tracks.size()) - 1));
+                state.range = {false, rangeAnchorBeat, rangeAnchorBeat, rangeAnchorTrack, rangeAnchorTrack};
                 state.selection.clear();
                 state.selClip = -1;
                 break;
+            case T::Split: {
+                const double at = snapBeat(beat, snapValue(e.mods.isShiftDown()));
+                if (e.mods.isAltDown()) session.splitAll(at, false);
+                else if (hit) session.splitClip(ti, ci, at);
+                state.selection.clear();
+                state.selClip = -1;
+                break;
+            }
             case T::Eraser:
+                dragMode = Mode::Erase;
                 if (hit) { session.deleteClip(ti, ci); state.selection.clear(); state.selClip = -1; }
                 break;
             case T::Mute:
+                dragMode = Mode::MuteSweep;
                 if (hit) {
-                    session.checkpoint("Mute clip");
+                    session.checkpoint("Mute event");
                     Clip c = *session.clipAt(ti, ci);
                     c.muted = !c.muted;
+                    muteTarget = c.muted;
                     session.replaceClip(ti, ci, c);
+                    touched.push_back({ti, ci});
                 }
                 break;
-            case T::Glue:
-                if (hit) glueAt(ti, ci);
-                break;
-            case T::Pencil:
+            case T::Paint:
                 if (hit) {
                     select(ti, ci, false);
                     if (session.clipAt(ti, ci)->kind == Clip::Kind::Midi && state.openClip) state.openClip(ti, ci);
@@ -538,16 +590,32 @@ public:
                     dragMode = Mode::Draw;
                 }
                 break;
-            case T::Select:
+            case T::Bend:
+                if (session.onMessage) session.onMessage("The Bend tool (audio warping) is not available yet");
+                break;
+            case T::Listen:
+                if (validTrack) {
+                    // Hold to hear this track from the click position; release to stop.
+                    listenTrack = ti;
+                    listenSolo = session.track(ti)->solo;
+                    session.track(ti)->solo = true;
+                    session.changed(false);
+                    session.engine.locate(beat);
+                    session.engine.play();
+                    dragMode = Mode::Listen;
+                }
+                break;
+            case T::Arrow:
             default:
                 if (hit) {
-                    const bool add = e.mods.isShiftDown() || e.mods.isCommandDown();
-                    if (add) select(ti, ci, true);
+                    const bool toggle = e.mods.isShiftDown() || e.mods.isCommandDown();
+                    if (toggle) select(ti, ci, true);
                     else if (!isSelected(ti, ci)) select(ti, ci, false);
                     else { state.selTrack = ti; state.selClip = ci; }
                     dragMode = m;
                     dragTrack = ti;
                     dragClip = ci;
+                    copyOnDrag = e.mods.isAltDown() && m == Mode::Move;
                     originals.clear();
                     for (const auto& [st, sc] : state.selection)
                         if (auto* c = session.clipAt(st, sc)) originals.push_back({st, sc, *c});
@@ -562,12 +630,12 @@ public:
         if (state.repaintAll) state.repaintAll();
     }
 
-    // Snaps `beat` to the grid, or to the edge of another clip / the playhead / loop points when
-    // "snap to clips" is on and one is within 8 pixels.
+    // Snaps `beat` to the grid, or to the edge of another event / the playhead / loop points when
+    // "snap to events" is on and one is within 8 pixels. Shift bypasses snapping (Studio One).
     double snapMove(double beat, bool bypass, int exceptTrack, int exceptClip, double length) {
         snapLine = -1;
         if (bypass) return beat;
-        if (state.snapToClips) {
+        if (state.snapToClips && state.snapOn) {
             double best = 8.0 / state.pxPerBeat, target = 0;
             bool found = false;
             auto consider = [&](double edge, double offset) {
@@ -592,8 +660,31 @@ public:
         return snapBeat(beat, snapValue(false));
     }
 
+    void sweep(const juce::MouseEvent& e) {
+        int ti, ci;
+        Mode m;
+        if (!hitClip(e.getPosition(), ti, ci, m)) return;
+        if (std::find(touched.begin(), touched.end(), std::make_pair(ti, ci)) != touched.end()) return;
+        if (dragMode == Mode::Erase) { session.deleteClip(ti, ci); return; }
+        Clip c = *session.clipAt(ti, ci);
+        if (c.muted == muteTarget) return;
+        c.muted = muteTarget;
+        session.replaceClip(ti, ci, c);
+        touched.push_back({ti, ci});
+    }
+
     void mouseDrag(const juce::MouseEvent& e) override {
-        if (dragMode == Mode::None) return;
+        if (dragMode == Mode::None || dragMode == Mode::Listen) return;
+        if (dragMode == Mode::Erase || dragMode == Mode::MuteSweep) { sweep(e); return; }
+        if (dragMode == Mode::Range) {
+            const double b = std::max(0.0, snapBeat(beatAt(static_cast<float>(e.x)), snapValue(e.mods.isShiftDown())));
+            const int nt = static_cast<int>(session.project.tracks.size());
+            const int tr = juce::jlimit(0, std::max(0, nt - 1), rowAt(e.y));
+            state.range = {std::abs(b - rangeAnchorBeat) > 1e-9, std::min(b, rangeAnchorBeat), std::max(b, rangeAnchorBeat),
+                           std::min(tr, rangeAnchorTrack), std::max(tr, rangeAnchorTrack)};
+            repaint();
+            return;
+        }
         if (dragMode == Mode::Band) {
             band = juce::Rectangle<float>(anchor, e.position);
             state.selection.clear();
@@ -617,7 +708,7 @@ public:
         if (e.getDistanceFromDragStart() < 3) return;
         auto* t = session.track(dragTrack);
         if (!t || dragClip >= static_cast<int>(t->clips.size())) return;
-        // Dragging a clip out of the window exports it (MIDI as .mid, audio as its file).
+        // Dragging an event out of the window exports it (MIDI as .mid, audio as its file).
         if (dragMode == Mode::Move && !external && !getParentComponent()->getLocalBounds().contains(getParentComponent()->getLocalPoint(this, e.getPosition()))) {
             external = true;
             const auto f = original.kind == Clip::Kind::Midi ? session.writeClipMidi(original) : original.file;
@@ -626,11 +717,23 @@ public:
         }
         if (external) return;
         if (!checkpointed) {
-            session.checkpoint(dragMode == Mode::Move ? "Move clips" : dragMode == Mode::FadeIn || dragMode == Mode::FadeOut ? "Fade" : "Resize clip");
+            session.checkpoint(dragMode == Mode::Move ? (copyOnDrag ? "Copy events" : "Move events")
+                               : dragMode == Mode::FadeIn || dragMode == Mode::FadeOut ? "Fade" : dragMode == Mode::Volume ? "Event volume" : "Resize event");
             checkpointed = true;
+            if (copyOnDrag) {
+                // Alt+drag: leave the originals in place and drag copies (Studio One).
+                for (auto& o : originals) {
+                    auto& clips = session.project.tracks[static_cast<size_t>(o.track)].clips;
+                    clips.push_back(std::make_shared<Clip>(o.clip));
+                    o.index = static_cast<int>(clips.size()) - 1;
+                    if (o.track == dragTrack && o.clip.start == original.start) dragClip = o.index;
+                }
+                state.selection.clear();
+                for (const auto& o : originals) state.selection.push_back({o.track, o.index});
+            }
         }
         const double d = e.getDistanceFromDragStartX() / state.pxPerBeat;
-        const bool free = e.mods.isAltDown();
+        const bool free = e.mods.isShiftDown();
         const double bpm = session.project.bpm;
         Clip c = original;
         if (dragMode == Mode::Move) {
@@ -639,7 +742,6 @@ public:
             const int target = rowAt(e.y);
             auto* tt = session.track(target);
             if (originals.size() == 1 && tt && target != dragTrack && compatible(tt->type, t->type)) {
-                // Single clip: may move to another track of the same kind.
                 c.start = ns;
                 t->clips.erase(t->clips.begin() + dragClip);
                 tt->clips.push_back(std::make_shared<Clip>(c));
@@ -655,9 +757,9 @@ public:
             double minStart = 0;
             for (const auto& o : originals) minStart = std::min(minStart, o.clip.start + delta);
             for (const auto& o : originals) {
-                Clip m = o.clip;
-                m.start = o.clip.start + delta - minStart;
-                if (auto* t2 = session.track(o.track); t2 && o.index < static_cast<int>(t2->clips.size())) t2->clips[static_cast<size_t>(o.index)] = std::make_shared<Clip>(m);
+                Clip mv = o.clip;
+                mv.start = o.clip.start + delta - minStart;
+                if (auto* t2 = session.track(o.track); t2 && o.index < static_cast<int>(t2->clips.size())) t2->clips[static_cast<size_t>(o.index)] = std::make_shared<Clip>(mv);
             }
             session.changed();
             return;
@@ -673,28 +775,48 @@ public:
                 c.lengthSec = juce::jlimit(0.05, avail, (end - original.start) * 60.0 / bpm);
                 c.length = c.lengthSec * bpm / 60.0;
             }
-        } else if (dragMode == Mode::TrimStart && c.audio) {
+        } else if (dragMode == Mode::TrimStart) {
             const double ns = std::max(0.0, snapMove(original.start + d, free, dragTrack, dragClip, 0));
-            double delta = (ns - original.start) * 60.0 / bpm;
-            delta = juce::jlimit(-original.offsetSec, original.lengthSec - 0.05, delta);
-            c.start = original.start + delta * bpm / 60.0;
-            c.offsetSec = original.offsetSec + delta;
-            c.lengthSec = original.lengthSec - delta;
-            c.length = c.lengthSec * bpm / 60.0;
+            if (c.kind == Clip::Kind::Audio && c.audio) {
+                double delta = (ns - original.start) * 60.0 / bpm;
+                delta = juce::jlimit(-original.offsetSec, original.lengthSec - 0.05, delta);
+                c.start = original.start + delta * bpm / 60.0;
+                c.offsetSec = original.offsetSec + delta;
+                c.lengthSec = original.lengthSec - delta;
+                c.length = c.lengthSec * bpm / 60.0;
+            } else if (c.kind == Clip::Kind::Midi) {
+                // Trim the start of a part: notes stay where they are in the song.
+                const double delta = juce::jlimit(-original.start, original.length - 0.25, ns - original.start);
+                c.start = original.start + delta;
+                c.length = original.length - delta;
+                c.notes.clear();
+                for (auto n : original.notes) {
+                    n.start -= delta;
+                    if (n.start >= 0) c.notes.push_back(n);
+                }
+            }
         } else if (dragMode == Mode::FadeIn) {
             c.fadeInSec = juce::jlimit(0.0, original.lengthSec - original.fadeOutSec, original.fadeInSec + d * 60.0 / bpm);
         } else if (dragMode == Mode::FadeOut) {
             c.fadeOutSec = juce::jlimit(0.0, original.lengthSec - original.fadeInSec, original.fadeOutSec - d * 60.0 / bpm);
+        } else if (dragMode == Mode::Volume) {
+            c.gainDb = juce::jlimit(-48.0f, 12.0f, original.gainDb - static_cast<float>(e.getDistanceFromDragStartY()) * 0.25f);
         }
         session.replaceClip(dragTrack, dragClip, c);
     }
     void mouseUp(const juce::MouseEvent&) override {
+        if (dragMode == Mode::Listen) {
+            session.engine.stop();
+            if (auto* t = session.track(listenTrack)) t->solo = listenSolo;
+            session.changed(false);
+        }
+        if (dragMode == Mode::Range && !state.range.active) state.range.active = false;
         dragMode = Mode::None;
         snapLine = -1;
         repaint();
     }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
-        if (state.tool != ArrangeState::Tool::Select) return;
+        if (state.tool != ArrangeState::Tool::Arrow) return;
         int ti, ci = -1;
         Mode m;
         if (hitClip(e.getPosition(), ti, ci, m)) {
@@ -704,27 +826,20 @@ public:
         ti = rowAt(e.y);
         auto* t = session.track(ti);
         if (!t || e.x < kHeaderW) return;
-        if (t->generator && !t->generator->state.song.sections.empty() &&
-            beatAt(static_cast<float>(e.x)) < static_cast<double>(t->generator->state.song.totalLength()) / mdm::kPPQ) {
-            if (state.openGenerator) state.openGenerator(ti);
-            return;
-        }
+        if (overGenerator(ti, beatAt(static_cast<float>(e.x)))) { if (state.openGenerator) state.openGenerator(ti); return; }
         if (t->type != TrackType::Audio) {
             const double beat = std::floor(beatAt(static_cast<float>(e.x)) / session.project.beatsPerBar()) * session.project.beatsPerBar();
             const int c = session.addMidiClip(ti, std::max(0.0, beat), session.project.beatsPerBar());
             if (state.openClip) state.openClip(ti, c);
         }
     }
+    // Studio One: wheel scrolls tracks, Shift+wheel scrolls the timeline, Ctrl/Cmd+wheel changes
+    // the track height, Alt+wheel zooms horizontally.
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override {
-        int ti, ci;
-        Mode m;
-        if (e.mods.isAltDown() && hitClip(e.getPosition(), ti, ci, m)) {  // clip gain
-            Clip c = *session.clipAt(ti, ci);
-            c.gainDb = juce::jlimit(-48.0f, 24.0f, c.gainDb + (w.deltaY > 0 ? 1.0f : -1.0f));
-            session.replaceClip(ti, ci, c);
-            return;
-        }
         if (e.mods.isCommandDown() || e.mods.isCtrlDown()) {
+            state.rowH = juce::jlimit(36, 240, state.rowH + (w.deltaY > 0 ? 8 : -8));
+            if (state.repaintAll) state.repaintAll();
+        } else if (e.mods.isAltDown()) {
             const double anchorBeat = beatAt(static_cast<float>(e.x));
             state.pxPerBeat = juce::jlimit(2.0, 400.0, state.pxPerBeat * (w.deltaY > 0 ? 1.15 : 1 / 1.15));
             state.scroll = std::max(0.0, anchorBeat - (e.x - kHeaderW) / state.pxPerBeat);
@@ -762,17 +877,17 @@ public:
         const auto c = *session.clipAt(ti, ci);
         juce::PopupMenu m;
         if (c.kind == Clip::Kind::Midi) m.addItem(1, "Edit notes");
-        m.addItem(10, "Split at playhead (S)");
-        m.addItem(2, "Duplicate (Ctrl/Cmd+D)");
-        m.addItem(11, c.muted ? "Unmute (M)" : "Mute (M)");
-        m.addItem(12, "Glue with next (G)");
+        m.addItem(10, "Split at Cursor  (Alt+X)");
+        m.addItem(2, "Duplicate  (D)");
+        m.addItem(11, c.muted ? "Unmute  (Shift+M)" : "Mute  (Shift+M)");
+        m.addItem(12, "Merge with next  (G)");
         if (c.kind == Clip::Kind::Audio) {
             juce::PopupMenu gain;
             gain.addItem(20, "+3 dB");
             gain.addItem(21, "-3 dB");
             gain.addItem(22, "Normalize to -1 dBFS");
             gain.addItem(23, "Reset gain");
-            m.addSubMenu("Clip gain (Alt + wheel)", gain);
+            m.addSubMenu("Event volume (drag the top-centre handle)", gain);
             m.addItem(24, "Remove fades");
         }
         m.addSeparator();
@@ -815,7 +930,7 @@ public:
     }
     void laneMenu(int ti, double beat) {
         juce::PopupMenu m2;
-        m2.addItem(1, "New MIDI clip here");
+        m2.addItem(1, "New instrument part here");
         m2.addItem(2, "Paste here", !state.clipboard.empty());
         const double b = snapBeat(beat, std::max(1.0, state.snap));
         m2.showMenuAsync({}, [this, ti, b](int r) {
@@ -862,11 +977,12 @@ private:
     Mode dragMode = Mode::None;
     Clip original;
     std::vector<Orig> originals;
-    int dragTrack = -1, dragClip = -1;
-    bool external = false, checkpointed = false, dropHighlight = false;
+    std::vector<std::pair<int, int>> touched;
+    int dragTrack = -1, dragClip = -1, rangeAnchorTrack = 0, listenTrack = -1;
+    bool external = false, checkpointed = false, dropHighlight = false, copyOnDrag = false, muteTarget = true, listenSolo = false;
     juce::Rectangle<float> band;
     juce::Point<float> anchor;
-    double drawStart = 0, hoverBeat = -1, snapLine = -1;
+    double drawStart = 0, hoverBeat = -1, snapLine = -1, rangeAnchorBeat = 0;
     int hoverRow = -1;
     bool hoverAll = false;
     std::unique_ptr<juce::FileChooser> chooser;
@@ -890,62 +1006,15 @@ ArrangeView::ArrangeView(Session& s, ArrangeState& st) : session(s), state(st) {
     zoomSlider.setRange(2, 300, 0.1);
     zoomSlider.setSkewFactorFromMidPoint(30);
     zoomSlider.setValue(state.pxPerBeat, juce::dontSendNotification);
-    zoomSlider.setTooltip("Zoom (or Ctrl/Cmd + mouse wheel)");
+    zoomSlider.setTooltip("Zoom (E / W, mouse wheel over the timeline, Alt+Z zoom full)");
     zoomSlider.onValueChange = [this] { state.pxPerBeat = zoomSlider.getValue(); refresh(); };
-    zoomLabel.setColour(juce::Label::textColourId, theme::textDim);
-    addAndMakeVisible(zoomLabel);
     addAndMakeVisible(zoomSlider);
-    snapBox.addItemList({"1/32", "1/16", "1/8", "1/4", "1/2", "Bar", "1/8T", "1/16T"}, 1);
-    snapBox.setSelectedId(4, juce::dontSendNotification);
-    snapBox.setTooltip("Grid for snapping clips, the razor, the pencil and the playhead");
-    snapBox.onChange = [this] {
-        static const double v[] = {0.125, 0.25, 0.5, 1, 2, -1, 1.0 / 3, 1.0 / 6};
-        const double x = v[snapBox.getSelectedItemIndex()];
-        state.snap = x < 0 ? session.project.beatsPerBar() : x;
-        content->repaint();
-    };
-    addAndMakeVisible(snapBox);
-    snapBtn.setClickingTogglesState(true);
-    snapBtn.setTooltip("Snap to the grid on every track (hold Alt while dragging to move freely)");
-    snapBtn.onClick = [this] { state.snapOn = snapBtn.getToggleState(); content->repaint(); };
-    magnetBtn.setClickingTogglesState(true);
-    magnetBtn.setTooltip("Also snap to the edges of clips on all tracks, the playhead and the loop");
-    magnetBtn.onClick = [this] { state.snapToClips = magnetBtn.getToggleState(); };
-    splitBtn.setTooltip("Split the selected clips at the playhead (S). Shift+S splits every track");
-    splitBtn.onClick = [this] { if (state.handleKey) state.handleKey(juce::KeyPress('s')); };
-    inspectorBtn.setClickingTogglesState(true);
-    inspectorBtn.setTooltip("Show the selected track's channel strip (instrument and plug-in inserts) beside the tracks");
-    inspectorBtn.onClick = [this] { state.inspectorOn = inspectorBtn.getToggleState(); if (state.setInspector) state.setInspector(state.inspectorOn); };
-    for (auto* b : {&snapBtn, &magnetBtn, &splitBtn, &inspectorBtn}) addAndMakeVisible(*b);
-    const char* names[] = {"Select", "Razor", "Pencil", "Eraser", "Mute", "Glue"};
-    const char* tips[] = {"Select tool (1): click, Shift-click and drag a box to select; drag to move; drag edges to resize/trim; drag the corner handles of audio clips for fades",
-                          "Razor tool (2): click a clip to split it; Shift-click splits all tracks",
-                          "Pencil tool (3): drag on a MIDI or drum track to draw a clip; click a MIDI clip to edit its notes",
-                          "Eraser tool (4): click clips to delete them",
-                          "Mute tool (5): click clips to mute or unmute them",
-                          "Glue tool (6): click a clip to join it with the next one (or all selected clips on that track)"};
-    for (int i = 0; i < 6; ++i) {
-        toolBtns[i].setButtonText(names[i]);
-        toolBtns[i].setTooltip(tips[i]);
-        toolBtns[i].setRadioGroupId(91);
-        toolBtns[i].setClickingTogglesState(true);
-        toolBtns[i].onClick = [this, i] { state.tool = static_cast<ArrangeState::Tool>(i); if (state.toolChanged) state.toolChanged(); };
-        addAndMakeVisible(toolBtns[i]);
-    }
-    updateTools();
     session.addChangeListener(this);
     refresh();
     startTimerHz(30);
 }
 
 ArrangeView::~ArrangeView() { session.removeChangeListener(this); }
-
-void ArrangeView::updateTools() {
-    for (int i = 0; i < 6; ++i) toolBtns[i].setToggleState(static_cast<int>(state.tool) == i, juce::dontSendNotification);
-    snapBtn.setToggleState(state.snapOn, juce::dontSendNotification);
-    magnetBtn.setToggleState(state.snapToClips, juce::dontSendNotification);
-    inspectorBtn.setToggleState(state.inspectorOn, juce::dontSendNotification);
-}
 
 void ArrangeView::refresh() {
     content->rebuild();
@@ -955,46 +1024,43 @@ void ArrangeView::refresh() {
 }
 
 void ArrangeView::zoom(double f) {
+    const double centre = state.scroll + (getWidth() - kHeaderW) * 0.5 / state.pxPerBeat;
     state.pxPerBeat = juce::jlimit(2.0, 400.0, state.pxPerBeat * f);
+    state.scroll = std::max(0.0, centre - (getWidth() - kHeaderW) * 0.5 / state.pxPerBeat);
     refresh();
 }
 
+void ArrangeView::zoomToRange(double a, double b) {
+    if (b <= a) return;
+    state.pxPerBeat = juce::jlimit(2.0, 400.0, (getWidth() - kHeaderW - 20) / (b - a));
+    state.scroll = std::max(0.0, a);
+    refresh();
+}
+
+void ArrangeView::zoomFull() { zoomToRange(0, std::max(16.0, session.endBeat() + 4)); }
+
+void ArrangeView::scrollToTrack(int t) { viewport.setViewPosition(0, std::max(0, t * state.rowH - 20)); }
+
 void ArrangeView::paint(juce::Graphics& g) {
     g.setColour(theme::panel.withAlpha(0.95f));
-    g.fillRect(0, 0, getWidth(), kToolH);
-    g.setColour(theme::outline);
-    g.fillRect(0, kToolH - 1, getWidth(), 1);
-    g.setColour(theme::panel.withAlpha(0.95f));
-    g.fillRect(0, kToolH, kHeaderW, kRulerH);
+    g.fillRect(0, 0, kHeaderW, kRulerH);
+    g.fillRect(0, getHeight() - 16, getWidth(), 16);
     g.setColour(theme::textDim);
     g.setFont(juce::FontOptions(10.0f));
-    g.drawText("TRACKS", 10, kToolH, kHeaderW - 20, kRulerH, juce::Justification::centredLeft);
-    g.fillRect(0, getHeight() - 14, getWidth(), 14);
+    g.drawText("TRACKS", 10, 0, kHeaderW - 20, kRulerH, juce::Justification::centredLeft);
 }
 
 void ArrangeView::resized() {
     auto r = getLocalBounds();
-    auto bar = r.removeFromTop(kToolH).reduced(6, 5);
-    for (int i = 0; i < 6; ++i) { toolBtns[i].setBounds(bar.removeFromLeft(62)); bar.removeFromLeft(i == 5 ? 14 : 2); }
-    snapBtn.setBounds(bar.removeFromLeft(52));
-    bar.removeFromLeft(4);
-    snapBox.setBounds(bar.removeFromLeft(72));
-    bar.removeFromLeft(4);
-    magnetBtn.setBounds(bar.removeFromLeft(100));
-    bar.removeFromLeft(14);
-    splitBtn.setBounds(bar.removeFromLeft(52));
-    inspectorBtn.setBounds(bar.removeFromRight(84));
-    bar.removeFromRight(14);
-    zoomSlider.setBounds(bar.removeFromRight(160));
-    zoomLabel.setBounds(bar.removeFromRight(42));
     auto top = r.removeFromTop(kRulerH);
     top.removeFromLeft(kHeaderW);
     ruler->setBounds(top);
-    auto bottom = r.removeFromBottom(14);
+    auto bottom = r.removeFromBottom(16);
+    zoomSlider.setBounds(bottom.removeFromRight(150).reduced(4, 1));
     hbar.setBounds(bottom.withTrimmedLeft(kHeaderW));
     viewport.setBounds(r);
     const int rows = static_cast<int>(session.project.tracks.size());
-    content->setSize(viewport.getMaximumVisibleWidth(), std::max(r.getHeight(), rows * kRowH + 90));
+    content->setSize(viewport.getMaximumVisibleWidth(), std::max(r.getHeight(), rows * state.rowH + 90));
     const double visible = (getWidth() - kHeaderW) / state.pxPerBeat;
     const double total = std::max(session.endBeat() + 32.0, state.scroll + visible);
     hbar.setRangeLimits(0, total, juce::dontSendNotification);
@@ -1010,9 +1076,8 @@ void ArrangeView::scrollBarMoved(juce::ScrollBar*, double start) {
 void ArrangeView::timerCallback() {
     const double beat = session.engine.positionBeats();
     if (std::abs(beat - lastPlayhead) < 1e-6) return;
-    // Follow the playhead while playing.
     const double visible = (getWidth() - kHeaderW) / state.pxPerBeat;
-    if (session.engine.isPlaying() && (beat > state.scroll + visible * 0.95 || beat < state.scroll)) {
+    if (state.autoscroll && session.engine.isPlaying() && (beat > state.scroll + visible * 0.95 || beat < state.scroll)) {
         state.scroll = std::max(0.0, beat - visible * 0.05);
         resized();
         content->repaint();
