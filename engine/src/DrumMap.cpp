@@ -35,6 +35,15 @@ std::vector<DrumMap> buildFactoryMaps() {
         }
         maps.push_back(std::move(m));
     }
+    // Friendlier names for Kontakt Player libraries people look for by band or drummer.
+    for (auto& m : maps) {
+        if (m.id == "mixwave_archey") {
+            m.name = "MixWave Lorna Shore - Austin Archey (Kontakt Player)";
+            m.description = "MixWave: Lorna Shore - Austin Archey for Kontakt / Kontakt Player, default MIDI mapping preset. "
+                            "Load the library in Kontakt on the Drums track (or send MIDI out to Kontakt), pick this map, "
+                            "and the generated drums land on the right kit pieces. Press Test on any drum to check a note.";
+        }
+    }
     // IK Multimedia MODO Drum: its manual describes a mostly General MIDI layout. Not note-by-note
     // verified, so every entry is marked unverified and the description says so.
     for (const auto& base : maps) {
