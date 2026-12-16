@@ -44,6 +44,8 @@ struct Clip {
     double lengthSec = 0;   // played length
     float gainDb = 0;
     std::shared_ptr<const AudioData> audio;
+    double fadeInSec = 0, fadeOutSec = 0;  // linear fades inside the clip
+    bool muted = false;                    // muted clips stay in place but are silent
     // MIDI clips.
     std::vector<MidiNote> notes;
     double end() const { return start + length; }
@@ -88,6 +90,22 @@ struct Track {
     std::shared_ptr<TrackRuntime> runtime = std::make_shared<TrackRuntime>();
 };
 
+// Metronome: sound, level, accents, subdivision, when it plays, count-in and custom samples.
+struct MetronomeSettings {
+    enum Sound { Classic, Woodblock, HiHat, Cowbell, Rimshot, Samples, kNumSounds };
+    float gainDb = -6;
+    int sound = Classic;
+    bool accent = true;        // louder, higher first beat of the bar
+    int subdivision = 1;       // clicks per beat (1, 2, 3 or 4)
+    bool onPlay = true;        // click while playing
+    bool onRecord = true;      // click while recording
+    int countInBars = 0;       // bars of count-in before recording (0 = off)
+    bool countInOnPlay = false;// also count in when pressing Play
+    juce::File accentFile, beatFile;  // Samples sound
+    std::shared_ptr<const AudioData> accentSample, beatSample;
+};
+const char* metronomeSoundName(int sound);
+
 struct Project {
     juce::String name = "Untitled";
     juce::File folder;        // project folder (project.mdaw + Audio/)
@@ -96,6 +114,7 @@ struct Project {
     bool loop = false;
     double loopStart = 0, loopEnd = 16;  // beats
     bool metronome = false;
+    MetronomeSettings click;
     float masterDb = 0;
     std::vector<Track> tracks;
     std::vector<std::shared_ptr<Device>> masterInserts;

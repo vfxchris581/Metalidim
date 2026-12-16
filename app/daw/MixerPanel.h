@@ -3,6 +3,7 @@
 // effects), pan, fader, peak meter, mute/solo/arm.
 #include <juce_gui_extra/juce_gui_extra.h>
 
+#include "ChannelStrip.h"
 #include "Session.h"
 
 namespace daw {
@@ -16,7 +17,8 @@ public:
     std::function<void(int track)> chooseInstrument;          // -> MainComponent
     std::function<void(int track, int slot)> insertClicked;   // -> MainComponent
     std::function<void(std::shared_ptr<Device>)> openEditor;
-    class Strip;
+    std::function<void()> onPopOut;   // shows a "Pop out" button when set
+    bool opaque = false;              // in its own window: paint a solid background
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
@@ -24,8 +26,10 @@ private:
     void rebuild();
     Session& session;
     juce::Viewport viewport;
+    juce::TextButton popOutBtn{"Pop out"};
+    juce::Label title{"t", "MIXER"};
     juce::Component holder;
-    std::vector<std::unique_ptr<Strip>> strips;
+    std::vector<std::unique_ptr<ChannelStrip>> strips;
 };
 
 }  // namespace daw

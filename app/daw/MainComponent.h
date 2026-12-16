@@ -5,7 +5,9 @@
 
 #include "ArrangeView.h"
 #include "MixerPanel.h"
+#include "ChannelStrip.h"
 #include "PianoRoll.h"
+#include "StudioTools.h"
 #include "Session.h"
 
 namespace daw {
@@ -28,6 +30,8 @@ public:
     Session& getSession() { return session; }
     void openClipForTest(int track, int clip) { openClip(track, clip); }
     void showPageForTest(int p) { showPage(p); }
+    void popOutForTest(int which);  // 0 mixer, 1 note editor, 2 drum generator, 3 tuner, 4 metronome
+    juce::Component* toolWindowContent(int which);
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
@@ -48,6 +52,18 @@ private:
     void exportMixdown();
     void importFiles(bool midi);
     void message(const juce::String& text);
+    bool handleEditKey(const juce::KeyPress& k);
+    void setTool(ArrangeState::Tool t);
+    void copySelection(bool cut);
+    void pasteAt(double beat);
+    void nudge(double beats);
+    std::unique_ptr<ChannelStrip> makeStrip(int track);
+    void refreshStrips(bool force);
+    void popOutMixer();
+    void popOutNoteEditor();
+    void popOutGenerator();
+    void showTuner();
+    void showMetronome();
     void addRecent(const juce::File& f);
 
     juce::AudioDeviceManager& devices;
@@ -63,7 +79,7 @@ private:
     juce::Slider tempo;
     juce::ComboBox sigBox;
     juce::TextButton pageBtns[3];
-    juce::TextButton audioBtn{"Audio..."};
+    juce::TextButton audioBtn{"Audio..."}, clickSetBtn, tunerBtn{"Tuner"};
 
     ArrangeView arrange;
     MixerPanel mixer;
@@ -73,6 +89,13 @@ private:
     juce::Viewport generatorViewport;
     juce::Label generatorHint;
     int generatorTrack = -1;
+    juce::TextButton genPopBtn{"Pop out"}, genBackBtn{"Show the drum generator here"};
+    bool generatorPopped = false;
+    // Channel strips next to the editors (inspector, note editor, drum generator).
+    bool showInspector = true;
+    std::unique_ptr<ChannelStrip> inspectorStrip, rollStrip, genStrip;
+    int stripTrack = -2;
+    size_t stripTrackCount = 0;
     int page = 0;
     bool rollOpen = false;
     juce::Label status;
@@ -80,6 +103,8 @@ private:
     double statusUntil = 0;
 
     struct PluginWindow;
+    struct ToolWindow;
+    std::unique_ptr<ToolWindow> mixerWindow, rollWindow, generatorWindow, tunerWindow, metronomeWindow;
     std::vector<std::unique_ptr<PluginWindow>> windows;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<juce::DialogWindow> dialog;

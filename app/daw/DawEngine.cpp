@@ -4,6 +4,11 @@
 
 namespace daw {
 
+const char* metronomeSoundName(int sound) {
+    static const char* names[] = {"Classic", "Woodblock", "Hi-hat", "Cowbell", "Rimshot", "Custom samples"};
+    return sound >= 0 && sound < MetronomeSettings::kNumSounds ? names[sound] : "Classic";
+}
+
 const char* trackTypeName(TrackType t) {
     switch (t) {
         case TrackType::Audio: return "Audio";
@@ -43,7 +48,7 @@ void DawEngine::play() { playing = true; }
 void DawEngine::stop() {
     if (playing.load()) stopRequested = true;
     else locate(0);  // stop while stopped returns to the start
-    if (offlineMode.load() || !deviceRunning.load()) { playing = false; stopRequested = false; }
+    if (offlineMode.load() || !deviceRunning.load()) { playing = false; stopRequested = false; countInLeft = 0; }
 }
 
 void DawEngine::locate(double beat) {
@@ -157,35 +162,27 @@ void DawEngine::process(const Snapshot& s, const float* const* in, int numIn, fl
     auto allOff = [&] {
         for (const auto& t : s.tracks) t.rt->needAllOff = true;
     };
-    if (stopRequested.exchange(false)) { playing = false; allOff(); }
+    if (stopRequested.exchange(false)) { playing = false; countInLeft = 0; allOff(); }
     const int64_t target = locateTo.exchange(-1);
     if (target >= 0) { pos = target; allOff(); }
     const bool rolling = playing.load();
     if (wasRolling.load() && !rolling) allOff();
     wasRolling = rolling;
 
-    const double spb = sr.load() * 60.0 / s.bpm;
-    int64_t p0 = pos.load();
-    if (rolling && recording.load() && recStart.load() < 0) recStart = p0;
     mixBuf.clear(0, 0, n);
     mixBuf.clear(1, 0, n);
-    if (rolling) {
-        const bool loop = s.loop && !recording.load() && s.loopEnd > s.loopStart;
-        const auto loopS = static_cast<int64_t>(s.loopStart * spb), loopE = static_cast<int64_t>(s.loopEnd * spb);
-        if (loop && p0 >= loopE) { p0 = loopS; allOff(); }
-        if (loop && p0 < loopE && p0 + n > loopE) {
-            const int len1 = static_cast<int>(loopE - p0);
-            if (len1 > 0) renderSegment(s, p0, len1, true, in, numIn, 0, liveMidi, mixBuf, 0);
-            allOff();
-            renderSegment(s, loopS, n - len1, true, in, numIn, len1, liveMidi, mixBuf, len1);
-            pos = loopS + (n - len1);
-        } else {
-            renderSegment(s, p0, n, true, in, numIn, 0, liveMidi, mixBuf, 0);
-            pos = p0 + n;
-        }
-    } else {
-        renderSegment(s, p0, n, false, in, numIn, 0, liveMidi, mixBuf, 0);
+    int done = 0;
+    if (rolling && countInLeft.load() > 0) {
+        // Count-in: only the metronome (and live monitoring) until the count-in has elapsed.
+        const int len = static_cast<int>(std::min<int64_t>(n, countInLeft.load()));
+        const double spb = sr.load() * 60.0 / s.bpm;
+        const int64_t virt = countInTotal.load() - countInLeft.load();  // samples into the count-in
+        renderSegment(s, pos.load(), len, false, in, numIn, 0, liveMidi, mixBuf, 0);
+        metronome(s, virt, len, spb, mixBuf, 1.0f);
+        countInLeft -= len;
+        done = len;
     }
+    if (done < n) processRange(s, in, numIn, done, n - done);
     if (numOut >= 2) {
         juce::FloatVectorOperations::copy(out[0], mixBuf.getReadPointer(0), n);
         juce::FloatVectorOperations::copy(out[1], mixBuf.getReadPointer(1), n);
@@ -194,6 +191,37 @@ void DawEngine::process(const Snapshot& s, const float* const* in, int numIn, fl
         juce::FloatVectorOperations::add(out[0], mixBuf.getReadPointer(1), n);
         juce::FloatVectorOperations::multiply(out[0], 0.5f, n);
     }
+}
+
+void DawEngine::processRange(const Snapshot& s, const float* const* in, int numIn, int start, int n) {
+    const bool rolling = playing.load();
+    const double spb = sr.load() * 60.0 / s.bpm;
+    int64_t p0 = pos.load();
+    if (rolling && recording.load() && recStart.load() < 0) recStart = p0;
+    auto allOff = [&] { for (const auto& t : s.tracks) t.rt->needAllOff = true; };
+    if (rolling) {
+        const bool loop = s.loop && !recording.load() && s.loopEnd > s.loopStart;
+        const auto loopS = static_cast<int64_t>(s.loopStart * spb), loopE = static_cast<int64_t>(s.loopEnd * spb);
+        if (loop && p0 >= loopE) { p0 = loopS; allOff(); }
+        if (loop && p0 < loopE && p0 + n > loopE) {
+            const int len1 = static_cast<int>(loopE - p0);
+            if (len1 > 0) renderSegment(s, p0, len1, true, in, numIn, start, liveMidi, mixBuf, start);
+            allOff();
+            renderSegment(s, loopS, n - len1, true, in, numIn, start + len1, liveMidi, mixBuf, start + len1);
+            pos = loopS + (n - len1);
+        } else {
+            renderSegment(s, p0, n, true, in, numIn, start, liveMidi, mixBuf, start);
+            pos = p0 + n;
+        }
+    } else {
+        renderSegment(s, p0, n, false, in, numIn, start, liveMidi, mixBuf, start);
+    }
+}
+
+void DawEngine::readTuner(float* dest, int num) const {
+    num = std::min(num, kTunerSize);
+    const int w = tunerWrite.load();
+    for (int i = 0; i < num; ++i) dest[i] = tunerRing[static_cast<size_t>((w - num + i + kTunerSize) % kTunerSize)];
 }
 
 void DawEngine::setHeadPosition(const Snapshot& s, int64_t timeline, bool rolling) {
@@ -241,7 +269,7 @@ void DawEngine::runProcessor(juce::AudioProcessor& p, juce::AudioBuffer<float>& 
 void DawEngine::clipMidi(const Snapshot::T& t, double b0, double b1, double spb, juce::MidiBuffer& midi) {
     auto offset = [&](double beat) { return juce::jlimit(0, std::max(0, static_cast<int>((b1 - b0) * spb) - 1), static_cast<int>((beat - b0) * spb)); };
     for (const auto& c : t.clips) {
-        if (c->kind != Clip::Kind::Midi || c->end() <= b0 || c->start >= b1) continue;
+        if (c->kind != Clip::Kind::Midi || c->muted || c->end() <= b0 || c->start >= b1) continue;
         // Note-offs first so a repeated note retriggers cleanly.
         for (const auto& nt : c->notes) {
             if (nt.start >= c->length) continue;
@@ -265,7 +293,7 @@ void DawEngine::clipMidi(const Snapshot::T& t, double b0, double b1, double spb,
 void DawEngine::clipAudio(const Snapshot::T& t, int64_t timeline, int len, double spb, juce::AudioBuffer<float>& buf) {
     const double rate = sr.load();
     for (const auto& c : t.clips) {
-        if (c->kind != Clip::Kind::Audio || !c->audio) continue;
+        if (c->kind != Clip::Kind::Audio || !c->audio || c->muted) continue;
         const auto& a = c->audio->audio;
         const auto cs = static_cast<int64_t>(std::llround(c->start * spb));
         const auto clen = static_cast<int64_t>(c->lengthSec * rate);
@@ -273,6 +301,7 @@ void DawEngine::clipAudio(const Snapshot::T& t, int64_t timeline, int len, doubl
         const int64_t from = std::max(timeline, cs), to = std::min(timeline + len, cs + clen);
         if (from >= to) continue;
         const float g = dbToGain(c->gainDb);
+        const auto fadeIn = static_cast<int64_t>(c->fadeInSec * rate), fadeOut = static_cast<int64_t>(c->fadeOutSec * rate);
         const float* L = a.getReadPointer(0);
         const float* R = a.getReadPointer(a.getNumChannels() > 1 ? 1 : 0);
         float* oL = buf.getWritePointer(0);
@@ -281,7 +310,9 @@ void DawEngine::clipAudio(const Snapshot::T& t, int64_t timeline, int len, doubl
             const int64_t src = x - cs + off;
             if (src < 0 || src >= a.getNumSamples()) continue;
             const int64_t edge = std::min(x - cs, cs + clen - x);  // short fades at the clip edges
-            const float fade = edge < 64 ? static_cast<float>(edge) / 64.0f : 1.0f;
+            float fade = edge < 64 ? static_cast<float>(edge) / 64.0f : 1.0f;
+            if (fadeIn > 0 && x - cs < fadeIn) fade *= static_cast<float>(x - cs) / static_cast<float>(fadeIn);
+            if (fadeOut > 0 && cs + clen - x < fadeOut) fade *= static_cast<float>(cs + clen - x) / static_cast<float>(fadeOut);
             const auto i = static_cast<int>(x - timeline);
             oL[i] += L[src] * g * fade;
             oR[i] += R[src] * g * fade;
@@ -289,30 +320,88 @@ void DawEngine::clipAudio(const Snapshot::T& t, int64_t timeline, int len, doubl
     }
 }
 
-void DawEngine::metronome(const Snapshot& s, int64_t timeline, int len, double spb, juce::AudioBuffer<float>& buf) {
-    const double unit = 4.0 / s.den;  // beat length in quarter notes
+void DawEngine::triggerClick(const MetronomeSettings& m, bool accent, bool sub) {
+    const double rate = sr.load();
+    const float lvl = sub ? 0.45f : (accent && m.accent ? 1.0f : 0.7f);
+    click = {};
+    click.sound = m.sound;
+    auto hz = [&](double f) { return static_cast<float>(2.0 * juce::MathConstants<double>::pi * f / rate); };
+    auto decay = [&](double ms) { return static_cast<float>(std::exp(-1.0 / (rate * ms * 0.001))); };
+    const bool hi = accent && m.accent;
+    switch (m.sound) {
+        case MetronomeSettings::Woodblock: click.inc1 = hz(hi ? 1250 : 880); click.inc2 = hz(hi ? 3375 : 2376); click.decay = decay(22); break;
+        case MetronomeSettings::HiHat: click.decay = decay(hi ? 45 : 25); break;
+        case MetronomeSettings::Cowbell: click.inc1 = hz(hi ? 587 : 540); click.inc2 = hz(hi ? 845 : 800); click.decay = decay(90); break;
+        case MetronomeSettings::Rimshot: click.inc1 = hz(hi ? 1900 : 1500); click.decay = decay(14); break;
+        case MetronomeSettings::Samples: {
+            auto smp = hi ? (m.accentSample ? m.accentSample : m.beatSample) : (m.beatSample ? m.beatSample : m.accentSample);
+            click.sample = smp.get();
+            click.sampleGain = lvl;
+            click.decay = 1;
+            break;
+        }
+        default: click.inc1 = hz(hi ? 1600 : 1050); click.decay = decay(18); break;
+    }
+    click.amp = (m.sound == MetronomeSettings::Samples ? 1.0f : 0.5f) * lvl;
+}
+
+void DawEngine::renderClick(const Snapshot& s, juce::AudioBuffer<float>& buf, int from, int to, float level) {
+    if (click.sample) {
+        // Only play a sample that the current snapshot still owns.
+        if (click.sample != s.click.accentSample.get() && click.sample != s.click.beatSample.get()) { click.sample = nullptr; return; }
+        const auto& a = click.sample->audio;
+        for (int i = from; i < to && click.samplePos < a.getNumSamples(); ++i, ++click.samplePos) {
+            const float g = click.sampleGain * level;
+            buf.addSample(0, i, a.getSample(0, click.samplePos) * g);
+            buf.addSample(1, i, a.getSample(a.getNumChannels() > 1 ? 1 : 0, click.samplePos) * g);
+        }
+        return;
+    }
+    for (int i = from; i < to && click.amp > 1e-4f; ++i) {
+        float y = 0;
+        switch (click.sound) {
+            case MetronomeSettings::Woodblock: y = std::sin(click.phase1) * 0.8f + std::sin(click.phase2) * 0.35f; break;
+            case MetronomeSettings::HiHat: {
+                const float nz = clickRandom.nextFloat() * 2 - 1;
+                y = (nz - click.hp) * 0.7f;  // differentiated noise: bright
+                click.hp = nz;
+                break;
+            }
+            case MetronomeSettings::Cowbell: y = (std::sin(click.phase1) > 0 ? 0.5f : -0.5f) + (std::sin(click.phase2) > 0 ? 0.5f : -0.5f); y *= 0.6f; break;
+            case MetronomeSettings::Rimshot: y = std::sin(click.phase1) * 0.6f + (clickRandom.nextFloat() * 2 - 1) * 0.5f; break;
+            default: y = std::sin(click.phase1); break;
+        }
+        click.phase1 += click.inc1;
+        click.phase2 += click.inc2;
+        y *= click.amp * level;
+        click.amp *= click.decay;
+        buf.addSample(0, i, y);
+        buf.addSample(1, i, y);
+    }
+}
+
+void DawEngine::metronome(const Snapshot& s, int64_t timeline, int len, double spb, juce::AudioBuffer<float>& buf, float level) {
+    const auto& m = s.click;
+    const int sub = juce::jlimit(1, 4, m.subdivision);
+    const double unit = 4.0 / s.den / sub;  // click spacing in quarter notes
     const double b0 = static_cast<double>(timeline) / spb;
     double k = std::ceil(b0 / unit - 1e-9);
     int64_t next = static_cast<int64_t>(std::llround(k * unit * spb)) - timeline;
-    const double rate = sr.load();
-    for (int i = 0; i < len; ++i) {
-        if (i == next) {
-            const bool accent = static_cast<int64_t>(std::llround(k)) % s.num == 0;
-            clickInc = static_cast<float>(2.0 * juce::MathConstants<double>::pi * (accent ? 1600.0 : 1050.0) / rate);
-            clickAmp = accent ? 0.45f : 0.3f;
-            clickDecay = static_cast<float>(std::exp(-1.0 / (rate * 0.018)));
-            clickPhase = 0;
-            k += 1;
-            next = static_cast<int64_t>(std::llround(k * unit * spb)) - timeline;
+    const float g = level * dbToGain(m.gainDb);
+    int from = 0;
+    while (next < len) {
+        if (next >= from) {
+            renderClick(s, buf, from, static_cast<int>(next), g);
+            const auto idx = static_cast<int64_t>(std::llround(k));
+            const bool beat = idx % sub == 0;
+            const bool bar = idx % (static_cast<int64_t>(s.num) * sub) == 0;
+            triggerClick(m, bar, !beat);
+            from = static_cast<int>(next);
         }
-        if (clickAmp > 1e-4f) {
-            const float y = std::sin(clickPhase) * clickAmp;
-            clickPhase += clickInc;
-            clickAmp *= clickDecay;
-            buf.addSample(0, i, y);
-            buf.addSample(1, i, y);
-        }
+        k += 1;
+        next = static_cast<int64_t>(std::llround(k * unit * spb)) - timeline;
     }
+    renderClick(s, buf, from, len, g);
 }
 
 void DawEngine::renderSegment(const Snapshot& s, int64_t timeline, int len, bool rolling, const float* const* in, int numIn, int inOffset,
@@ -332,6 +421,16 @@ void DawEngine::renderSegment(const Snapshot& s, int64_t timeline, int len, bool
             for (auto& take : *tk) {
                 const float* ptrs[2] = {inputPtr(take->input), inputPtr(take->channels > 1 ? take->input + 1 : take->input)};
                 take->writer->write(ptrs, len);
+                // Live waveform peaks.
+                for (int i = 0; i < len; ++i) {
+                    take->accum = std::max(take->accum, std::max(std::abs(ptrs[0][i]), std::abs(ptrs[1][i])));
+                    if (++take->accumCount == AudioTake::kPeakBlock) {
+                        const int np = take->numPeaks.load();
+                        if (np < static_cast<int>(take->peaks.size())) { take->peaks[static_cast<size_t>(np)] = take->accum; take->numPeaks = np + 1; }
+                        take->accum = 0;
+                        take->accumCount = 0;
+                    }
+                }
             }
         }
         if (recMidi.load()) {
@@ -346,6 +445,12 @@ void DawEngine::renderSegment(const Snapshot& s, int64_t timeline, int len, bool
         }
     }
 
+    if (const int tin = tunerInput.load(); tin >= 0) {
+        const float* src = inputPtr(tin);
+        int w = tunerWrite.load();
+        for (int i = 0; i < len; ++i) { tunerRing[static_cast<size_t>(w)] = src[i]; w = (w + 1) % kTunerSize; }
+        tunerWrite = w;
+    }
     masterBuf.clear(0, 0, len);
     masterBuf.clear(1, 0, len);
     for (const auto& t : s.tracks) {
@@ -430,7 +535,7 @@ void DawEngine::renderSegment(const Snapshot& s, int64_t timeline, int len, bool
         m.peakL = std::max(m.peakL.load(), masterBuf.getMagnitude(0, 0, len));
         m.peakR = std::max(m.peakR.load(), masterBuf.getMagnitude(1, 0, len));
     }
-    if (rolling && s.metronome) metronome(s, timeline, len, spb, masterBuf);
+    if (rolling && s.metronome && (recording.load() ? s.click.onRecord : s.click.onPlay)) metronome(s, timeline, len, spb, masterBuf, 1.0f);
     dest.addFrom(0, destOffset, masterBuf, 0, 0, len);
     dest.addFrom(1, destOffset, masterBuf, 1, 0, len);
 }

@@ -2,12 +2,14 @@
 //
 //   Metalidim [project.mdaw]          normal start, optionally opening a project
 //   Metalidim --self-test [plugin]    headless engine, hosting and UI tests (CI); exit code 0 = pass
+//   Metalidim --scan-plugin FORMAT ID OUT.xml   internal: scans one plug-in in a separate process
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "../src/Theme.h"
 #include "MainComponent.h"
 
 int runSelfTest(const juce::StringArray& args);
+namespace daw { int runPluginScanChild(const juce::StringArray& args); }
 
 namespace {
 
@@ -38,10 +40,15 @@ class MetalidimApplication : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "Metalidim"; }
     const juce::String getApplicationVersion() override { return METALIDIM_VERSION; }
-    bool moreThanOneInstanceAllowed() override { return false; }
+    bool moreThanOneInstanceAllowed() override { return true; }  // the plug-in scanner runs a second copy
 
     void initialise(const juce::String& commandLine) override {
         const auto args = juce::StringArray::fromTokens(commandLine, true);
+        if (args.contains("--scan-plugin")) {  // child process of the out-of-process plug-in scanner
+            setApplicationReturnValue(daw::runPluginScanChild(args));
+            quit();
+            return;
+        }
         if (args.contains("--self-test")) {
             setApplicationReturnValue(runSelfTest(args));
             quit();

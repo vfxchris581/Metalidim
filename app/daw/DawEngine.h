@@ -30,6 +30,7 @@ struct Snapshot {
     bool loop = false;
     double loopStart = 0, loopEnd = 16;
     bool metronome = false;
+    MetronomeSettings click;
     float masterGain = 1;
     bool anySolo = false;
     std::vector<T> tracks;
@@ -56,7 +57,19 @@ public:
     void prepareProcessor(juce::AudioProcessor& p) const;
 
     // Recording: audio files are written by a background thread.
-    struct AudioTake { juce::String trackId; juce::File file; std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer; int input = 0; int channels = 1; };
+    struct AudioTake {
+        juce::String trackId;
+        juce::File file;
+        std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer;
+        int input = 0;
+        int channels = 1;
+        // Live waveform: one peak per kPeakBlock samples, written by the audio thread.
+        static constexpr int kPeakBlock = 256;
+        std::vector<float> peaks;          // sized before recording starts
+        std::atomic<int> numPeaks{0};
+        float accum = 0;
+        int accumCount = 0;
+    };
     bool startRecording(std::vector<std::unique_ptr<AudioTake>> takes, bool recordMidi);
     struct RecordedMidi { double beat; juce::MidiMessage msg; };
     struct RecordResult {
@@ -67,6 +80,18 @@ public:
     };
     RecordResult stopRecording();
     bool isRecording() const { return recording.load(); }
+    // Takes being recorded (for live waveforms) and where they start; -1 before the first sample.
+    std::shared_ptr<std::vector<std::unique_ptr<AudioTake>>> liveTakes() const { return std::atomic_load(&takes); }
+    int64_t recordStartSample() const { return recStart.load(); }
+    // Count-in: the metronome counts `samples` before the transport starts rolling.
+    void startCountIn(int64_t samples) { countInTotal = samples; countInLeft = samples; }
+    bool isCountingIn() const { return countInLeft.load() > 0 && playing.load(); }
+    double countInProgress() const { return countInTotal.load() > 0 ? 1.0 - static_cast<double>(countInLeft.load()) / static_cast<double>(countInTotal.load()) : 0.0; }
+
+    // Tuner: the audio thread copies input channel `tunerInput` (-1 = off) into a ring buffer.
+    std::atomic<int> tunerInput{-1};
+    static constexpr int kTunerSize = 16384;
+    void readTuner(float* dest, int num) const;  // most recent `num` samples (num <= kTunerSize)
 
     juce::MidiMessageCollector& midiInput() { return midiCollector; }
     // Hardware MIDI output for tracks with "MIDI out" enabled (set on the message thread; the
@@ -98,7 +123,10 @@ private:
     void runProcessor(juce::AudioProcessor& p, juce::AudioBuffer<float>& audio, int len, juce::MidiBuffer& midi, bool clearInput);
     void clipMidi(const Snapshot::T& t, double b0, double b1, double spb, juce::MidiBuffer& midi);
     void clipAudio(const Snapshot::T& t, int64_t timeline, int len, double spb, juce::AudioBuffer<float>& buf);
-    void metronome(const Snapshot& s, int64_t timeline, int len, double spb, juce::AudioBuffer<float>& buf);
+    void metronome(const Snapshot& s, int64_t timeline, int len, double spb, juce::AudioBuffer<float>& buf, float level);
+    void triggerClick(const MetronomeSettings& m, bool accent, bool sub);
+    void renderClick(const Snapshot& s, juce::AudioBuffer<float>& buf, int from, int to, float level);
+    void processRange(const Snapshot& s, const float* const* in, int numIn, int start, int len);
     void setHeadPosition(const Snapshot& s, int64_t timeline, bool rolling);
     std::vector<std::shared_ptr<juce::AudioProcessor>> allProcessors(const Snapshot& s) const;
 
@@ -132,7 +160,17 @@ private:
     std::atomic<int> blocksDone{0};
 
     // Metronome.
-    float clickPhase = 0, clickInc = 0, clickAmp = 0, clickDecay = 0;
+    struct Click {
+        int sound = 0;
+        float phase1 = 0, phase2 = 0, inc1 = 0, inc2 = 0, amp = 0, decay = 0, noise = 0, hp = 0;
+        const AudioData* sample = nullptr;
+        int samplePos = 0;
+        float sampleGain = 0;
+    } click;
+    juce::Random clickRandom;
+    std::atomic<int64_t> countInLeft{0}, countInTotal{0};
+    std::vector<float> tunerRing = std::vector<float>(kTunerSize, 0.0f);
+    std::atomic<int> tunerWrite{0};
     struct RateNotifier;
     std::unique_ptr<RateNotifier> notifier;
 };

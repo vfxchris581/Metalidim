@@ -45,6 +45,14 @@ PianoRoll::PianoRoll(Session& s) : session(s) {
     addAndMakeVisible(gridBox);
     closeBtn.onClick = [this] { if (onClose) onClose(); };
     addAndMakeVisible(closeBtn);
+    expandBtn.setTooltip("Open the note editor in its own large window");
+    expandBtn.onClick = [this] { if (onExpand) onExpand(); };
+    addAndMakeVisible(expandBtn);
+    snapBtn.setClickingTogglesState(true);
+    snapBtn.setToggleState(true, juce::dontSendNotification);
+    snapBtn.setTooltip("Snap notes to the grid (off: 1/64 steps)");
+    snapBtn.onClick = [this] { snapOn = snapBtn.getToggleState(); };
+    addAndMakeVisible(snapBtn);
     title.setColour(juce::Label::textColourId, theme::text);
     title.setFont(juce::FontOptions(13.0f, juce::Font::bold));
     addAndMakeVisible(title);
@@ -88,8 +96,11 @@ int PianoRoll::noteAt(float y) const { return juce::jlimit(0, 127, topNote - sta
 void PianoRoll::resized() {
     auto top = getLocalBounds().removeFromTop(kToolH).reduced(6, 4);
     closeBtn.setBounds(top.removeFromRight(64));
-    top.removeFromRight(8);
+    top.removeFromRight(6);
+    if (expandBtn.isVisible()) { expandBtn.setBounds(top.removeFromRight(66)); top.removeFromRight(8); }
     gridBox.setBounds(top.removeFromRight(80));
+    top.removeFromRight(4);
+    snapBtn.setBounds(top.removeFromRight(52));
     title.setBounds(top);
 }
 
@@ -113,7 +124,7 @@ void PianoRoll::paint(juce::Graphics& g) {
         g.fillRect(0.0f, y, static_cast<float>(kKeysW - 2), rowH - 1);
         g.setColour(black(n) ? theme::textDim : juce::Colours::black);
         g.setFont(juce::FontOptions(std::min(11.0f, rowH - 1)));
-        juce::String label = juce::MidiMessage::getMidiNoteName(n, true, true, 3);
+        juce::String label = juce::MidiMessage::getMidiNoteName(n, true, true, 4);
         if (drums && gmName(n)) label = juce::String(gmName(n)) + " " + juce::String(n);
         if (drums || n % 12 == 0 || rowH >= 12) g.drawText(label, 4, static_cast<int>(y), kKeysW - 8, static_cast<int>(rowH), juce::Justification::centredLeft);
     }
@@ -212,7 +223,8 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         // Add a note.
         session.checkpoint("Add note");
         MidiNote n;
-        n.start = std::max(0.0, std::floor(beatAt(p.x) / snap) * snap);
+        const double sn = effectiveSnap();
+        n.start = std::max(0.0, std::floor(beatAt(p.x) / sn) * sn);
         n.length = snap * lastLength;
         n.note = noteAt(p.y);
         n.velocity = 100;
@@ -260,16 +272,17 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
     if (drag == Drag::None) return;
-    const double db = std::round((e.position.x - anchor.x) / pxPerBeat / snap) * snap;
+    const double sn = effectiveSnap();
+    const double db = std::round((e.position.x - anchor.x) / pxPerBeat / sn) * sn;
     const int dn = static_cast<int>(std::round((anchor.y - e.position.y) / rowH));
     for (int i : selection) {
         auto& n = working.notes[static_cast<size_t>(i)];
         const auto& o = dragStart[static_cast<size_t>(i)];
         if (drag == Drag::Move) {
-            n.start = juce::jlimit(0.0, std::max(0.0, working.length - snap), o.start + db);
+            n.start = juce::jlimit(0.0, std::max(0.0, working.length - sn), o.start + db);
             n.note = juce::jlimit(0, 127, o.note + dn);
         } else {
-            n.length = std::max(snap, o.length + db);
+            n.length = std::max(sn, o.length + db);
             lastLength = std::max(1, static_cast<int>(std::round(n.length / snap)));
         }
     }

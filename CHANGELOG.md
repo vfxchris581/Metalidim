@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0
+
+- **Live waveforms while recording:** armed tracks show the take growing in red, with the incoming audio waveform drawn as it records.
+- **Separate windows** (Window menu or the buttons on each page) for the mixer, the MIDI note editor (*Expand*) and the drum generator (*Pop out*). Each editor window has the track's channel strip.
+- **Plug-in inserts on every editing screen:**
+  - On the Arrange page, a track inspector shows the selected track's instrument, 8 insert slots, pan, fader and meter.
+  - The note editor and the drum generator page have the same strip.
+- **Crash-safe plug-in scanning:** each VST3 is scanned in a separate process. A plug-in that crashes, hangs (90 s) or refuses to load while scanning goes on the failed list and no longer takes Metalidim down. This fixes the crash when scanning unregistered plug-ins.
+- **Metronome settings:**
+  - Volume, 5 built-in sounds (Classic, Woodblock, Hi-hat, Cowbell, Rimshot) and custom accent/beat click samples.
+  - Accent on/off, and subdivision (beats, 8ths, triplets, 16ths).
+  - Click on play and/or on record.
+  - Count-in of 1, 2 or 4 bars before recording (and optionally before play).
+- **Tuner for guitar and bass:**
+  - Instruments: 6-, 7- and 8-string guitar, 4- and 5-string bass, and chromatic, with common metal tunings (Drop D to Drop A, B standard, F# standard...).
+  - Display: note, cents and frequency, with adjustable A4 and input selection.
+- **Snapping everywhere:** Snap on/off with grid choices (1/32 to bar, triplets). *Snap to clips* catches clip edges on all tracks, the playhead and the loop points. The note editor has its own Snap switch.
+- **Editing tools:**
+  - Select, Razor (split; Shift splits all tracks), Pencil (draw MIDI clips), Eraser, Mute and Glue (keys 1-6).
+  - Box selection and multi-select.
+  - Cut, copy and paste at the playhead; duplicate; delete.
+  - Split at the playhead (S / Shift+S), glue (G), clip mute (M), nudge (arrow keys).
+  - Audio fade-in/out handles, clip gain (Alt+wheel, +/-3 dB, normalize).
+
 ## 0.4.0
 
 - **Metalidim becomes a DAW.** The desktop application replaces the old standalone app. It includes:

@@ -12,6 +12,8 @@ public:
     explicit PianoRoll(Session& s);
     void setClip(int track, int clip);
     int track() const { return ti; }
+    int clipIndex() const { return ci; }
+    void setExpandable(bool canExpand) { expandBtn.setVisible(canExpand); }
     void paint(juce::Graphics&) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
@@ -21,6 +23,7 @@ public:
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed(const juce::KeyPress&) override;
     std::function<void()> onClose;
+    std::function<void()> onExpand;
 
 private:
     Clip* clip();
@@ -46,7 +49,9 @@ private:
     juce::Point<float> anchor;
     juce::Rectangle<float> band;
     juce::ComboBox gridBox;
-    juce::TextButton closeBtn{"Close"};
+    juce::TextButton closeBtn{"Close"}, expandBtn{"Expand"}, snapBtn{"Snap"};
+    bool snapOn = true;
+    double effectiveSnap() const { return snapOn ? snap : 1.0 / 64; }
     juce::Label title;
     int lastLength = 1;
 };

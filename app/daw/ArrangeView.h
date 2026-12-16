@@ -8,10 +8,22 @@
 namespace daw {
 
 struct ArrangeState {
+    enum class Tool { Select, Razor, Pencil, Eraser, Mute, Glue };
+    Tool tool = Tool::Select;
     double pxPerBeat = 28;
     double scroll = 0;       // first visible beat
-    double snap = 1;         // beats (0 = off)
-    int selTrack = -1, selClip = -1;
+    double snap = 1;         // grid in beats
+    bool snapOn = true;      // snap clips, notes and the playhead to the grid
+    bool snapToClips = true; // also snap to clip edges on every track, the playhead and loop points
+    int selTrack = -1, selClip = -1;                 // primary selection
+    std::vector<std::pair<int, int>> selection;      // all selected clips (track, index)
+    std::vector<std::pair<int, Clip>> clipboard;     // copied clips: (track offset, clip with start relative to the first)
+    std::function<bool(const juce::KeyPress&)> handleKey;
+    std::function<void()> duplicate;
+    std::function<void(double beat)> paste;
+    std::function<void()> toolChanged;
+    std::function<void(bool)> setInspector;   // toolbar "Inspector" button
+    bool inspectorOn = true;
     std::function<void(int track, int clip)> openClip;  // double-click a MIDI clip
     std::function<void(int track)> openGenerator;
     std::function<void(int track)> chooseInstrument;
@@ -31,7 +43,7 @@ public:
     class Ruler;
     class Content;
     class Header;
-    static constexpr int kHeaderW = 230, kRowH = 76, kRulerH = 30;
+    static constexpr int kHeaderW = 230, kRowH = 76, kRulerH = 28;
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { refresh(); }
@@ -45,7 +57,11 @@ private:
     juce::ScrollBar hbar{false};
     juce::Slider zoomSlider;
     juce::ComboBox snapBox;
-    juce::Label snapLabel{"snap", "Snap"};
+    juce::TextButton toolBtns[6], snapBtn{"Snap"}, magnetBtn{"Snap to clips"}, splitBtn{"Split"}, inspectorBtn{"Inspector"};
+    juce::Label zoomLabel{"zoom", "Zoom"};
+public:
+    void updateTools();
+    static constexpr int kToolH = 34;
     double lastPlayhead = -1;
 };
 

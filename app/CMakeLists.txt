@@ -119,7 +119,8 @@ target_sources(MetalidimStudio PRIVATE
   daw/ArrangeView.cpp
   daw/PianoRoll.cpp
   daw/MixerPanel.cpp
-  daw/MainComponent.cpp)
+  daw/MainComponent.cpp
+  daw/StudioTools.cpp)
 
 target_compile_definitions(MetalidimStudio PRIVATE
   JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:MetalidimStudio,JUCE_PRODUCT_NAME>"
@@ -159,5 +160,23 @@ target_link_libraries(MetalidimStudio PRIVATE
 if(METALIDIM_BUILD_TESTS)
   # Engine, recording, project, export, hosting (loads the freshly built VST3) and screenshots.
   get_target_property(_vst3_file Metalidim_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
-  add_test(NAME studio COMMAND MetalidimStudio --self-test "${_vst3_file}" --screenshots "${CMAKE_BINARY_DIR}/screenshots")
+  set(_crash_args "")
+  if(NOT APPLE)
+    # A plug-in that crashes when loaded: the out-of-process scanner must survive it.
+    add_library(metalidim_crash_vst3 MODULE tests/CrashPlugin.cpp)
+    set_target_properties(metalidim_crash_vst3 PROPERTIES PREFIX "" OUTPUT_NAME "Crash")
+    if(WIN32)
+      set(_crash_dir "${CMAKE_BINARY_DIR}/Crash.vst3/Contents/x86_64-win")
+      set(_crash_name "Crash.vst3")
+    else()
+      set(_crash_dir "${CMAKE_BINARY_DIR}/Crash.vst3/Contents/${CMAKE_SYSTEM_PROCESSOR}-linux")
+      set(_crash_name "Crash.so")
+    endif()
+    add_custom_command(TARGET metalidim_crash_vst3 POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${_crash_dir}"
+      COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:metalidim_crash_vst3>" "${_crash_dir}/${_crash_name}")
+    add_dependencies(MetalidimStudio metalidim_crash_vst3)
+    set(_crash_args --crash-plugin "${CMAKE_BINARY_DIR}/Crash.vst3")
+  endif()
+  add_test(NAME studio COMMAND MetalidimStudio --self-test "${_vst3_file}" ${_crash_args} --screenshots "${CMAKE_BINARY_DIR}/screenshots")
 endif()

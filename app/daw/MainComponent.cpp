@@ -13,6 +13,9 @@ enum MenuIds {
     kAddAudio = 30, kAddMidi, kAddDrums, kDeleteTrack, kConvert, kEditGenerator,
     kAudioSettings = 40, kPluginManager, kMetronome, kLoop,
     kAbout = 50, kDocs,
+    kCut = 60, kCopy, kPaste, kSelectAll, kSplit, kSplitAll, kGlue, kMuteClips, kNudgeLeft, kNudgeRight,
+    kToolBase = 70,
+    kWinMixer = 80, kWinNotes, kWinGenerator, kWinTuner, kWinMetronome, kInspector,
     kRecentBase = 100, kMidiOutBase = 200
 };
 
@@ -46,6 +49,53 @@ struct MainComponent::PluginWindow : juce::DocumentWindow {
     std::shared_ptr<Device> device;
     std::function<void(PluginWindow*)> closed;
 };
+
+// A floating window for the mixer, note editor, drum generator, tuner or metronome settings.
+struct MainComponent::ToolWindow : juce::DocumentWindow {
+    ToolWindow(const juce::String& name, juce::Component* content, std::function<void()> onClose, int w, int h)
+        : DocumentWindow(name, theme::bg, DocumentWindow::allButtons), closed(std::move(onClose)) {
+        setUsingNativeTitleBar(true);
+        setContentOwned(content, false);
+        setResizable(true, false);
+        setResizeLimits(300, 200, 10000, 10000);
+        if (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() != nullptr) centreWithSize(w, h);
+        else setBounds(60, 60, w, h);
+        setVisible(true);
+    }
+    void closeButtonPressed() override { juce::MessageManager::callAsync([fn = closed] { fn(); }); }
+    std::function<void()> closed;
+};
+
+namespace {
+// Editor + channel strip side by side (note editor and drum generator windows).
+struct EditorWithStrip : juce::Component, juce::Timer {
+    EditorWithStrip(std::unique_ptr<juce::Component> e, std::unique_ptr<ChannelStrip> s, bool scroll)
+        : editor(std::move(e)), strip(std::move(s)) {
+        if (scroll) { viewport.setViewedComponent(editor.get(), false); addAndMakeVisible(viewport); }
+        else addAndMakeVisible(*editor);
+        if (strip) addAndMakeVisible(*strip);
+        scrolling = scroll;
+        startTimerHz(20);
+    }
+    ~EditorWithStrip() override { viewport.setViewedComponent(nullptr, false); }
+    void timerCallback() override { if (strip) strip->updateMeter(); }
+    void resized() override {
+        auto r = getLocalBounds();
+        if (strip) strip->setBounds(r.removeFromRight(124).reduced(2, 4));
+        if (scrolling) {
+            viewport.setBounds(r);
+            editor->setSize(std::max(1200, r.getWidth()), std::max(700, r.getHeight()));
+        } else {
+            editor->setBounds(r);
+        }
+    }
+    void paint(juce::Graphics& g) override { g.fillAll(theme::bg); }
+    std::unique_ptr<juce::Component> editor;
+    std::unique_ptr<ChannelStrip> strip;
+    juce::Viewport viewport;
+    bool scrolling = false;
+};
+}  // namespace
 
 MainComponent::MainComponent(juce::AudioDeviceManager& dm, PluginHost& h)
     : devices(dm), host(h), session(h, &dm), arrange(session, arrangeState), mixer(session), pianoRoll(session) {
@@ -136,23 +186,42 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, PluginHost& h)
     audioBtn.setTooltip("Audio interface, sample rate, buffer size and MIDI inputs");
     audioBtn.onClick = [this] { showAudioSettings(); };
     addAndMakeVisible(audioBtn);
+    clickSetBtn.setButtonText(juce::String::fromUTF8("\xe2\x96\xbe"));
+    clickSetBtn.setTooltip("Metronome settings: sound, volume, subdivision, count-in, custom samples");
+    clickSetBtn.onClick = [this] { showMetronome(); };
+    addAndMakeVisible(clickSetBtn);
+    tunerBtn.setTooltip("Guitar and bass tuner");
+    tunerBtn.onClick = [this] { showTuner(); };
+    addAndMakeVisible(tunerBtn);
+    arrangeState.setInspector = [this](bool on) { showInspector = on; refreshStrips(true); resized(); };
 
     arrangeState.openClip = [this](int t, int c) { openClip(t, c); };
     arrangeState.openGenerator = [this](int t) { openGenerator(t); };
     arrangeState.chooseInstrument = [this](int t) { chooseInstrument(t); };
     arrangeState.trackMenu = [this](int t) { trackMenu(t); };
-    arrangeState.repaintAll = [this] { arrange.refresh(); };
+    arrangeState.repaintAll = [this] { arrange.refresh(); refreshStrips(false); };
+    arrangeState.handleKey = [this](const juce::KeyPress& k) { return handleEditKey(k); };
+    arrangeState.duplicate = [this] { handleEditKey(juce::KeyPress('d', juce::ModifierKeys::commandModifier, 0)); };
+    arrangeState.paste = [this](double beat) { pasteAt(beat); };
+    arrangeState.toolChanged = [this] { arrange.updateTools(); };
     addAndMakeVisible(arrange);
     mixer.chooseInstrument = [this](int t) { chooseInstrument(t); };
     mixer.insertClicked = [this](int t, int s) { insertClicked(t, s); };
+    mixer.onPopOut = [this] { popOutMixer(); };
     addChildComponent(mixer);
-    pianoRoll.onClose = [this] { rollOpen = false; pianoRoll.setVisible(false); resized(); };
+    pianoRoll.onClose = [this] { rollOpen = false; pianoRoll.setVisible(false); refreshStrips(true); resized(); };
+    pianoRoll.onExpand = [this] { popOutNoteEditor(); };
     addChildComponent(pianoRoll);
     generatorPage.addAndMakeVisible(generatorViewport);
     generatorHint.setText("Add a drum generator track (Track > Add Drum Generator Track) and select it.", juce::dontSendNotification);
     generatorHint.setJustificationType(juce::Justification::centred);
     generatorHint.setColour(juce::Label::textColourId, theme::textDim);
     generatorPage.addAndMakeVisible(generatorHint);
+    genPopBtn.setTooltip("Open the drum generator in its own window");
+    genPopBtn.onClick = [this] { popOutGenerator(); };
+    generatorPage.addAndMakeVisible(genPopBtn);
+    genBackBtn.onClick = [this] { generatorWindow.reset(); generatorPopped = false; openGenerator(generatorTrack >= 0 ? generatorTrack : arrangeState.selTrack); };
+    generatorPage.addChildComponent(genBackBtn);
     addChildComponent(generatorPage);
     status.setFont(juce::FontOptions(11.5f));
     status.setColour(juce::Label::textColourId, theme::textDim);
@@ -179,6 +248,14 @@ MainComponent::~MainComponent() {
     juce::MenuBarModel::setMacMainMenu(nullptr);
 #endif
     windows.clear();
+    mixerWindow.reset();
+    rollWindow.reset();
+    generatorWindow.reset();
+    tunerWindow.reset();
+    metronomeWindow.reset();
+    inspectorStrip.reset();
+    rollStrip.reset();
+    genStrip.reset();
     generatorViewport.setViewedComponent(nullptr, false);
     generatorEditor.reset();
     devices.removeMidiInputDeviceCallback({}, &session.engine.midiInput());
@@ -214,36 +291,49 @@ void MainComponent::resized() {
     auto r = getLocalBounds();
     if (menuBar.isVisible()) menuBar.setBounds(r.removeFromTop(24));
     auto top = r.removeFromTop(52).reduced(10, 10);
-    title.setBounds(top.removeFromLeft(130));
+    title.setBounds(top.removeFromLeft(120));
     auto place = [&](juce::Component& c, int w, int gap = 6) { c.setBounds(top.removeFromLeft(w)); top.removeFromLeft(gap); };
     place(homeBtn, 36);
     place(playBtn, 58);
     place(stopBtn, 58);
     place(recBtn, 52, 14);
     place(loopBtn, 54);
-    place(clickBtn, 54, 14);
+    place(clickBtn, 50, 0);
+    place(clickSetBtn, 22, 14);
     place(tempoLabel, 34, 0);
     place(tempo, 110);
     place(sigBox, 64, 10);
-    place(positionLabel, 210, 16);
+    place(positionLabel, 196, 12);
     auto right = top;
     audioBtn.setBounds(right.removeFromRight(76));
     right.removeFromRight(8);
-    auto info = right.removeFromRight(170);
+    auto info = right.removeFromRight(140);
     deviceLabel.setBounds(info.removeFromTop(info.getHeight() / 2));
     cpuLabel.setBounds(info);
     right.removeFromRight(10);
-    for (int i = 2; i >= 0; --i) { pageBtns[i].setBounds(right.removeFromRight(i == 2 ? 124 : 86)); right.removeFromRight(4); }
+    for (int i = 2; i >= 0; --i) { pageBtns[i].setBounds(right.removeFromRight(i == 2 ? 118 : i == 1 ? 68 : 76)); right.removeFromRight(4); }
+    right.removeFromRight(8);
+    tunerBtn.setBounds(right.removeFromRight(58));
     r.removeFromTop(1);
     status.setBounds(r.removeFromBottom(22).reduced(10, 0));
     auto content = r;
-    if (rollOpen && page == 0) pianoRoll.setBounds(content.removeFromBottom(std::min(320, content.getHeight() / 2)));
+    if (rollOpen && page == 0) {
+        auto roll = content.removeFromBottom(std::min(340, content.getHeight() / 2));
+        if (rollStrip) rollStrip->setBounds(roll.removeFromRight(124).reduced(2, 2));
+        pianoRoll.setBounds(roll);
+    }
+    if (inspectorStrip && page == 0) inspectorStrip->setBounds(content.removeFromLeft(124).reduced(2, 2));
     arrange.setBounds(content);
     mixer.setBounds(r);
     generatorPage.setBounds(r);
-    generatorViewport.setBounds(generatorPage.getLocalBounds());
+    auto gp = generatorPage.getLocalBounds();
+    auto gh = gp.removeFromTop(30).reduced(8, 4);
+    genPopBtn.setBounds(gh.removeFromRight(80));
+    if (genStrip) genStrip->setBounds(gp.removeFromRight(124).reduced(2, 2));
+    generatorViewport.setBounds(gp);
     if (generatorEditor) generatorEditor->setSize(std::max(1200, generatorViewport.getWidth()), std::max(700, generatorViewport.getHeight()));
-    generatorHint.setBounds(generatorPage.getLocalBounds());
+    generatorHint.setBounds(gp.withTrimmedBottom(gp.getHeight() / 2));
+    genBackBtn.setBounds(gp.withSizeKeepingCentre(260, 30));
 }
 
 void MainComponent::showPage(int p) {
@@ -253,6 +343,7 @@ void MainComponent::showPage(int p) {
     pianoRoll.setVisible(p == 0 && rollOpen);
     mixer.setVisible(p == 1);
     generatorPage.setVisible(p == 2);
+    refreshStrips(true);
     if (p == 2) {
         int t = session.selectedTrack = arrangeState.selTrack;
         if (!session.track(t) || !session.track(t)->generator)
@@ -273,6 +364,12 @@ void MainComponent::openGenerator(int ti) {
         if (page != 2) showPage(2);
         return;
     }
+    if (generatorPopped) {
+        // Already in its own window: switch that window to this track.
+        generatorTrack = ti;
+        popOutGenerator();
+        return;
+    }
     if (generatorTrack != ti || !generatorEditor) {
         generatorViewport.setViewedComponent(nullptr, false);
         generatorEditor.reset(t->generator->createEditor());
@@ -281,7 +378,9 @@ void MainComponent::openGenerator(int ti) {
         generatorTrack = ti;
     }
     generatorHint.setVisible(false);
+    genBackBtn.setVisible(false);
     if (page != 2) showPage(2);
+    refreshStrips(true);
 }
 
 void MainComponent::openClip(int ti, int ci) {
@@ -293,6 +392,8 @@ void MainComponent::openClip(int ti, int ci) {
     pianoRoll.setVisible(true);
     resized();
     pianoRoll.setClip(ti, ci);  // again, now that it has its size
+    refreshStrips(true);
+    resized();
 }
 
 void MainComponent::message(const juce::String& text) {
@@ -312,7 +413,10 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster*) {
         return false;
     };
     windows.erase(std::remove_if(windows.begin(), windows.end(), [&](const auto& w) { return !exists(w->device); }), windows.end());
-    if (generatorTrack >= 0) {
+    if (generatorPopped) {
+        auto* t = session.track(generatorTrack);
+        if (!t || !t->generator) { generatorWindow.reset(); generatorPopped = false; generatorTrack = -1; genBackBtn.setVisible(false); generatorHint.setVisible(true); }
+    } else if (generatorTrack >= 0) {
         auto* t = session.track(generatorTrack);
         if (!t || !t->generator || !generatorEditor || generatorEditor->getAudioProcessor() != t->generator.get()) {
             generatorViewport.setViewedComponent(nullptr, false);
@@ -329,8 +433,15 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster*) {
             resized();
         }
     }
+    if (rollWindow) {
+        auto* c = dynamic_cast<EditorWithStrip*>(rollWindow->getContentComponent());
+        auto* roll = c ? dynamic_cast<PianoRoll*>(c->editor.get()) : nullptr;
+        if (!roll || !session.clipAt(roll->track(), roll->clipIndex())) rollWindow.reset();
+    }
     if (arrangeState.selTrack >= static_cast<int>(session.project.tracks.size())) arrangeState.selTrack = static_cast<int>(session.project.tracks.size()) - 1;
     session.selectedTrack = arrangeState.selTrack;
+    refreshStrips(stripTrackCount != session.project.tracks.size());
+    for (auto* st : {inspectorStrip.get(), rollStrip.get(), genStrip.get()}) if (st) st->update();
     updateTransport();
     menuItemsChanged();
 }
@@ -346,7 +457,16 @@ void MainComponent::updateTransport() {
 }
 
 void MainComponent::timerCallback() {
-    positionLabel.setText(formatPosition(session.engine.positionBeats(), session.project), juce::dontSendNotification);
+    if (session.engine.isCountingIn()) {
+        const int bars = std::max(1, session.project.click.countInBars);
+        const int bar = std::min(bars, 1 + static_cast<int>(session.engine.countInProgress() * bars));
+        positionLabel.setText("COUNT-IN  " + juce::String(bar) + " / " + juce::String(bars), juce::dontSendNotification);
+    } else {
+        positionLabel.setText(formatPosition(session.engine.positionBeats(), session.project), juce::dontSendNotification);
+    }
+    refreshStrips(false);
+    for (auto* st : {inspectorStrip.get(), rollStrip.get(), genStrip.get()}) if (st && st->isShowing()) st->updateMeter();
+    if (session.isRecording()) arrange.repaint();
     const bool playing = session.engine.isPlaying();
     playBtn.setButtonText(playing ? "Pause" : "Play");
     playBtn.setColour(juce::TextButton::buttonColourId, playing ? theme::accent : theme::accentDark);
@@ -379,12 +499,12 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
     if (k == juce::KeyPress('s', cmd, 0)) { save(); return true; }
     if (k == juce::KeyPress('o', cmd, 0)) { openDialog(); return true; }
     if (k == juce::KeyPress('n', cmd, 0)) { menuItemSelected(kNew, 0); return true; }
-    return false;
+    return handleEditKey(k);
 }
 
 // ------------------------------------------------------------------------------------ menus
 
-juce::StringArray MainComponent::getMenuBarNames() { return {"File", "Edit", "Track", "Options", "Help"}; }
+juce::StringArray MainComponent::getMenuBarNames() { return {"File", "Edit", "Track", "Options", "Window", "Help"}; }
 
 juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
     juce::PopupMenu m;
@@ -410,8 +530,27 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         m.addItem(kUndo, "Undo " + session.undoName(), session.canUndo());
         m.addItem(kRedo, "Redo", session.canRedo());
         m.addSeparator();
-        m.addItem(kDeleteClip, "Delete Clip", arrangeState.selClip >= 0);
-        m.addItem(kDuplicateClip, "Duplicate Clip", arrangeState.selClip >= 0);
+        const bool any = arrangeState.selClip >= 0 || !arrangeState.selection.empty();
+        m.addItem(kCut, "Cut  (Ctrl/Cmd+X)", any);
+        m.addItem(kCopy, "Copy  (Ctrl/Cmd+C)", any);
+        m.addItem(kPaste, "Paste at Playhead  (Ctrl/Cmd+V)", !arrangeState.clipboard.empty());
+        m.addItem(kDuplicateClip, "Duplicate  (Ctrl/Cmd+D)", any);
+        m.addItem(kDeleteClip, "Delete  (Del)", any);
+        m.addItem(kSelectAll, "Select All Clips  (Ctrl/Cmd+A)");
+        m.addSeparator();
+        m.addItem(kSplit, "Split at Playhead  (S)");
+        m.addItem(kSplitAll, "Split All Tracks at Playhead  (Shift+S)");
+        m.addItem(kGlue, "Glue  (G)", any);
+        m.addItem(kMuteClips, "Mute / Unmute Clips  (M)", any);
+        m.addItem(kNudgeLeft, "Nudge Left  (Left arrow)", any);
+        m.addItem(kNudgeRight, "Nudge Right  (Right arrow)", any);
+        m.addSeparator();
+        juce::PopupMenu tools;
+        const char* names[] = {"Select  (1)", "Razor  (2)", "Pencil  (3)", "Eraser  (4)", "Mute  (5)", "Glue  (6)"};
+        for (int i = 0; i < 6; ++i) tools.addItem(kToolBase + i, names[i], true, static_cast<int>(arrangeState.tool) == i);
+        m.addSubMenu("Tools", tools);
+        m.addItem(kLoop + 100, "Snap to Grid", true, arrangeState.snapOn);
+        m.addItem(kLoop + 101, "Snap to Clips, Playhead and Loop", true, arrangeState.snapToClips);
     } else if (index == 2) {
         m.addItem(kAddAudio, "Add Audio Track");
         m.addItem(kAddMidi, "Add MIDI Instrument Track");
@@ -432,7 +571,16 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("MIDI Output", outs);
         m.addSeparator();
         m.addItem(kMetronome, "Metronome", true, session.project.metronome);
+        m.addItem(kWinMetronome, "Metronome Settings...");
         m.addItem(kLoop, "Loop", true, session.project.loop);
+    } else if (index == 4) {
+        m.addItem(kWinMixer, "Mixer Window");
+        m.addItem(kWinNotes, "Note Editor Window", rollOpen);
+        m.addItem(kWinGenerator, "Drum Generator Window");
+        m.addItem(kWinTuner, "Tuner");
+        m.addItem(kWinMetronome, "Metronome Settings");
+        m.addSeparator();
+        m.addItem(kInspector, "Track Inspector", true, showInspector);
     } else {
         m.addItem(kDocs, "Documentation (GitHub)");
         m.addItem(kAbout, "About Metalidim");
@@ -466,18 +614,30 @@ void MainComponent::menuItemSelected(int id, int) {
         case kQuit: juce::JUCEApplication::getInstance()->systemRequestedQuit(); break;
         case kUndo: session.undo(); if (rollOpen) pianoRoll.setClip(pianoRoll.track(), arrangeState.selClip); break;
         case kRedo: session.redo(); if (rollOpen) pianoRoll.setClip(pianoRoll.track(), arrangeState.selClip); break;
-        case kDeleteClip: session.deleteClip(arrangeState.selTrack, arrangeState.selClip); arrangeState.selClip = -1; break;
-        case kDuplicateClip: {
-            auto* t = session.track(arrangeState.selTrack);
-            if (t && arrangeState.selClip >= 0 && arrangeState.selClip < static_cast<int>(t->clips.size())) {
-                session.checkpoint("Duplicate clip");
-                auto c = std::make_shared<Clip>(*t->clips[static_cast<size_t>(arrangeState.selClip)]);
-                c->start = c->end();
-                t->clips.push_back(c);
-                session.changed();
-            }
+        case kDeleteClip: handleEditKey(juce::KeyPress(juce::KeyPress::deleteKey)); break;
+        case kDuplicateClip: handleEditKey(juce::KeyPress('d', juce::ModifierKeys::commandModifier, 0)); break;
+        case kCut: copySelection(true); break;
+        case kCopy: copySelection(false); break;
+        case kPaste: pasteAt(session.engine.positionBeats()); break;
+        case kSelectAll: handleEditKey(juce::KeyPress('a', juce::ModifierKeys::commandModifier, 0)); break;
+        case kSplit: handleEditKey(juce::KeyPress('s')); break;
+        case kSplitAll: handleEditKey(juce::KeyPress('s', juce::ModifierKeys::shiftModifier, 0)); break;
+        case kGlue: handleEditKey(juce::KeyPress('g')); break;
+        case kMuteClips: handleEditKey(juce::KeyPress('m')); break;
+        case kNudgeLeft: handleEditKey(juce::KeyPress(juce::KeyPress::leftKey)); break;
+        case kNudgeRight: handleEditKey(juce::KeyPress(juce::KeyPress::rightKey)); break;
+        case kLoop + 100: arrangeState.snapOn = !arrangeState.snapOn; arrange.updateTools(); break;
+        case kLoop + 101: arrangeState.snapToClips = !arrangeState.snapToClips; arrange.updateTools(); break;
+        case kWinMixer: popOutMixer(); break;
+        case kWinNotes: popOutNoteEditor(); break;
+        case kWinGenerator: popOutGenerator(); break;
+        case kWinTuner: showTuner(); break;
+        case kWinMetronome: showMetronome(); break;
+        case kInspector:
+            arrangeState.inspectorOn = !arrangeState.inspectorOn;
+            arrangeState.setInspector(arrangeState.inspectorOn);
+            arrange.updateTools();
             break;
-        }
         case kAddAudio: arrangeState.selTrack = session.addTrack(TrackType::Audio); break;
         case kAddMidi: arrangeState.selTrack = session.addTrack(TrackType::Midi); break;
         case kAddDrums: arrangeState.selTrack = session.addTrack(TrackType::Drums); break;
@@ -500,6 +660,7 @@ void MainComponent::menuItemSelected(int id, int) {
                 "ASIO is a trademark and software of Steinberg Media Technologies GmbH.");
             break;
         default:
+            if (id >= kToolBase && id < kToolBase + 6) { setTool(static_cast<ArrangeState::Tool>(id - kToolBase)); break; }
             if (id >= kMidiOutBase) {
                 const auto list = juce::MidiOutput::getAvailableDevices();
                 const int i = id - kMidiOutBase - 1;
@@ -761,6 +922,253 @@ void MainComponent::exportMixdown() {
         if (job.ok) { message("Exported " + f.getFullPathName()); f.revealToUser(); }
         else juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Export", job.error);
     });
+}
+
+// ------------------------------------------------------------------------------- editing
+
+void MainComponent::setTool(ArrangeState::Tool t) {
+    arrangeState.tool = t;
+    arrange.updateTools();
+    static const char* names[] = {"Select", "Razor", "Pencil", "Eraser", "Mute", "Glue"};
+    message(juce::String(names[static_cast<int>(t)]) + " tool");
+}
+
+void MainComponent::copySelection(bool cut) {
+    auto sel = arrangeState.selection;
+    if (sel.empty() && arrangeState.selClip >= 0) sel = {{arrangeState.selTrack, arrangeState.selClip}};
+    if (sel.empty()) return;
+    int minTrack = 1 << 30;
+    double minStart = 1e18;
+    for (const auto& [t, c] : sel)
+        if (auto* cl = session.clipAt(t, c)) { minTrack = std::min(minTrack, t); minStart = std::min(minStart, cl->start); }
+    arrangeState.clipboard.clear();
+    for (const auto& [t, c] : sel)
+        if (auto* cl = session.clipAt(t, c)) {
+            Clip x = *cl;
+            x.start -= minStart;
+            arrangeState.clipboard.push_back({t - minTrack, x});
+        }
+    if (cut) {
+        session.checkpoint("Cut");
+        std::sort(sel.begin(), sel.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second > b.second; });
+        for (const auto& [t, c] : sel)
+            if (auto* tr = session.track(t); tr && c < static_cast<int>(tr->clips.size())) { tr->clips.erase(tr->clips.begin() + c); tr->runtime->needAllOff = true; }
+        arrangeState.selection.clear();
+        arrangeState.selClip = -1;
+        session.changed();
+    }
+    message(juce::String(static_cast<int>(arrangeState.clipboard.size())) + " clip(s) " + (cut ? "cut" : "copied"));
+}
+
+void MainComponent::pasteAt(double beat) {
+    if (arrangeState.clipboard.empty()) return;
+    const int base = std::max(0, arrangeState.selTrack);
+    session.checkpoint("Paste");
+    arrangeState.selection.clear();
+    int pasted = 0;
+    for (const auto& [off, c] : arrangeState.clipboard) {
+        auto* t = session.track(base + off);
+        if (!t || (t->type == TrackType::Audio) != (c.kind == Clip::Kind::Audio)) continue;
+        Clip x = c;
+        x.start = beat + c.start;
+        t->clips.push_back(std::make_shared<Clip>(x));
+        arrangeState.selection.push_back({base + off, static_cast<int>(t->clips.size()) - 1});
+        ++pasted;
+    }
+    session.changed();
+    if (pasted == 0) message("Nothing pasted: select a track of the same kind (audio or MIDI)");
+}
+
+void MainComponent::nudge(double beats) {
+    auto sel = arrangeState.selection;
+    if (sel.empty() && arrangeState.selClip >= 0) sel = {{arrangeState.selTrack, arrangeState.selClip}};
+    if (sel.empty()) return;
+    session.checkpoint("Nudge");
+    for (const auto& [t, c] : sel)
+        if (auto* cl = session.clipAt(t, c)) {
+            Clip x = *cl;
+            x.start = std::max(0.0, x.start + beats);
+            session.project.tracks[static_cast<size_t>(t)].clips[static_cast<size_t>(c)] = std::make_shared<Clip>(x);
+        }
+    session.changed();
+}
+
+bool MainComponent::handleEditKey(const juce::KeyPress& k) {
+    const auto cmd = juce::ModifierKeys::commandModifier;
+    const int code = k.getKeyCode();
+    const auto mods = k.getModifiers();
+    auto sel = arrangeState.selection;
+    if (sel.empty() && arrangeState.selClip >= 0) sel = {{arrangeState.selTrack, arrangeState.selClip}};
+    if (!mods.isAnyModifierKeyDown() && code >= '1' && code <= '6') { setTool(static_cast<ArrangeState::Tool>(code - '1')); return true; }
+    if (k == juce::KeyPress('s', juce::ModifierKeys::shiftModifier, 0) || k == juce::KeyPress('S', juce::ModifierKeys::shiftModifier, 0)) {
+        const int n = session.splitAll(session.engine.positionBeats(), false);
+        message("Split " + juce::String(n) + " clip(s) on all tracks");
+        return true;
+    }
+    if (k == juce::KeyPress('s', 0, 0)) {
+        const double at = session.engine.positionBeats();
+        int n = 0;
+        if (!sel.empty()) {
+            session.checkpoint("Split");
+            std::sort(sel.begin(), sel.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second > b.second; });
+            for (const auto& [t, c] : sel) if (session.splitClip(t, c, at, false)) ++n;
+        } else {
+            n = session.splitAll(at, true);
+        }
+        arrangeState.selection.clear();
+        arrangeState.selClip = -1;
+        message(n > 0 ? "Split " + juce::String(n) + " clip(s) at the playhead" : juce::String("No clip under the playhead to split"));
+        return true;
+    }
+    if (k == juce::KeyPress('m', 0, 0) && !sel.empty()) {
+        session.checkpoint("Mute clips");
+        for (const auto& [t, c] : sel)
+            if (auto* cl = session.clipAt(t, c)) { Clip x = *cl; x.muted = !x.muted; session.project.tracks[static_cast<size_t>(t)].clips[static_cast<size_t>(c)] = std::make_shared<Clip>(x); }
+        session.changed();
+        return true;
+    }
+    if (k == juce::KeyPress('g', 0, 0) && !sel.empty()) {
+        std::vector<int> idx;
+        for (const auto& [t, c] : sel) if (t == sel.front().first) idx.push_back(c);
+        juce::String err;
+        if (!session.glueClips(sel.front().first, idx, err)) message(err);
+        arrangeState.selection.clear();
+        arrangeState.selClip = -1;
+        return true;
+    }
+    if (k == juce::KeyPress('c', cmd, 0)) { copySelection(false); return true; }
+    if (k == juce::KeyPress('x', cmd, 0)) { copySelection(true); return true; }
+    if (k == juce::KeyPress('v', cmd, 0)) { pasteAt(session.engine.positionBeats()); return true; }
+    if (k == juce::KeyPress('a', cmd, 0)) {
+        arrangeState.selection.clear();
+        for (int t = 0; t < static_cast<int>(session.project.tracks.size()); ++t)
+            for (int c = 0; c < static_cast<int>(session.project.tracks[static_cast<size_t>(t)].clips.size()); ++c) arrangeState.selection.push_back({t, c});
+        arrange.repaint();
+        return true;
+    }
+    if (k == juce::KeyPress('d', cmd, 0) && !sel.empty()) {
+        double a = 1e18, b = 0;
+        for (const auto& [t, c] : sel) if (auto* cl = session.clipAt(t, c)) { a = std::min(a, cl->start); b = std::max(b, cl->end()); }
+        session.checkpoint("Duplicate");
+        arrangeState.selection.clear();
+        for (const auto& [t, c] : sel)
+            if (auto* cl = session.clipAt(t, c)) {
+                Clip x = *cl;
+                x.start += b - a;
+                auto& clips = session.project.tracks[static_cast<size_t>(t)].clips;
+                clips.push_back(std::make_shared<Clip>(x));
+                arrangeState.selection.push_back({t, static_cast<int>(clips.size()) - 1});
+            }
+        session.changed();
+        return true;
+    }
+    if ((k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && !sel.empty()) {
+        session.checkpoint("Delete clips");
+        std::sort(sel.begin(), sel.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second > b.second; });
+        for (const auto& [t, c] : sel)
+            if (auto* tr = session.track(t); tr && c < static_cast<int>(tr->clips.size())) { tr->clips.erase(tr->clips.begin() + c); tr->runtime->needAllOff = true; }
+        arrangeState.selection.clear();
+        arrangeState.selClip = -1;
+        session.changed();
+        return true;
+    }
+    if ((code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey) && !sel.empty()) {
+        const double step = arrangeState.snapOn ? arrangeState.snap : 0.25;
+        nudge(code == juce::KeyPress::leftKey ? -step : step);
+        return true;
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------- strips & windows
+
+std::unique_ptr<ChannelStrip> MainComponent::makeStrip(int ti) {
+    if (!session.track(ti)) return nullptr;
+    return std::make_unique<ChannelStrip>(session, ti, StripActions{[this](int t) { chooseInstrument(t); }, [this](int t, int sl) { insertClicked(t, sl); }});
+}
+
+void MainComponent::refreshStrips(bool force) {
+    const int sel = arrangeState.selTrack;
+    if (!force && sel == stripTrack && stripTrackCount == session.project.tracks.size()) return;
+    stripTrack = sel;
+    stripTrackCount = session.project.tracks.size();
+    inspectorStrip = showInspector && page == 0 ? makeStrip(sel) : nullptr;
+    if (inspectorStrip) addAndMakeVisible(*inspectorStrip);
+    rollStrip = rollOpen && page == 0 ? makeStrip(pianoRoll.track()) : nullptr;
+    if (rollStrip) addAndMakeVisible(*rollStrip);
+    genStrip = page == 2 && !generatorPopped ? makeStrip(generatorTrack) : nullptr;
+    if (genStrip) generatorPage.addAndMakeVisible(*genStrip);
+    resized();
+}
+
+void MainComponent::popOutMixer() {
+    if (mixerWindow) { mixerWindow->toFront(true); return; }
+    auto* m = new MixerPanel(session);
+    m->opaque = true;
+    m->chooseInstrument = [this](int t) { chooseInstrument(t); };
+    m->insertClicked = [this](int t, int s) { insertClicked(t, s); };
+    mixerWindow = std::make_unique<ToolWindow>("Metalidim - Mixer", m, [this] { mixerWindow.reset(); }, 1400, 820);
+    if (page == 1) showPage(0);
+}
+
+void MainComponent::popOutNoteEditor() {
+    const int ti = pianoRoll.track(), ci = pianoRoll.clipIndex();
+    if (!session.clipAt(ti, ci)) return;
+    auto roll = std::make_unique<PianoRoll>(session);
+    roll->setExpandable(false);
+    auto* rp = roll.get();
+    auto* content = new EditorWithStrip(std::move(roll), makeStrip(ti), false);
+    rollWindow = std::make_unique<ToolWindow>("Metalidim - " + session.track(ti)->name + " notes", content, [this] { rollWindow.reset(); }, 1500, 860);
+    rp->onClose = [this] { juce::MessageManager::callAsync([this] { rollWindow.reset(); }); };
+    rp->setClip(ti, ci);
+    // The docked editor closes; the window takes over.
+    rollOpen = false;
+    pianoRoll.setVisible(false);
+    refreshStrips(true);
+}
+
+void MainComponent::popOutGenerator() {
+    const int ti = generatorTrack >= 0 ? generatorTrack : arrangeState.selTrack;
+    auto* t = session.track(ti);
+    if (!t || !t->generator) { message("Select a drum generator track"); return; }
+    generatorViewport.setViewedComponent(nullptr, false);
+    generatorEditor.reset();
+    generatorWindow.reset();
+    std::unique_ptr<juce::Component> ed(t->generator->createEditor());
+    auto* content = new EditorWithStrip(std::move(ed), makeStrip(ti), true);
+    generatorTrack = ti;
+    generatorPopped = true;
+    generatorWindow = std::make_unique<ToolWindow>("Metalidim - " + t->name + " drum generator", content, [this] {
+        generatorWindow.reset();
+        generatorPopped = false;
+        if (page == 2) openGenerator(generatorTrack);
+    }, 1580, 900);
+    generatorHint.setVisible(false);
+    genBackBtn.setVisible(true);
+    refreshStrips(true);
+}
+
+void MainComponent::showTuner() {
+    if (tunerWindow) { tunerWindow->toFront(true); return; }
+    tunerWindow = std::make_unique<ToolWindow>("Tuner", new TunerComponent(session, &devices), [this] { tunerWindow.reset(); }, 760, 400);
+}
+
+void MainComponent::showMetronome() {
+    if (metronomeWindow) { metronomeWindow->toFront(true); return; }
+    metronomeWindow = std::make_unique<ToolWindow>("Metronome", new MetronomeComponent(session), [this] { metronomeWindow.reset(); updateTransport(); }, 640, 470);
+}
+
+void MainComponent::popOutForTest(int which) {
+    if (which == 0) popOutMixer();
+    else if (which == 1) popOutNoteEditor();
+    else if (which == 2) popOutGenerator();
+    else if (which == 3) showTuner();
+    else showMetronome();
+}
+
+juce::Component* MainComponent::toolWindowContent(int which) {
+    ToolWindow* w = which == 0 ? mixerWindow.get() : which == 1 ? rollWindow.get() : which == 2 ? generatorWindow.get() : which == 3 ? tunerWindow.get() : metronomeWindow.get();
+    return w ? w->getContentComponent() : nullptr;
 }
 
 }  // namespace daw

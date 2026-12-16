@@ -62,6 +62,7 @@ void Session::rebuildSnapshot() {
     s->loopStart = project.loopStart;
     s->loopEnd = project.loopEnd;
     s->metronome = project.metronome;
+    s->click = project.click;
     s->masterGain = dbToGain(project.masterDb);
     s->masterRt = project.masterRuntime;
     for (const auto& t : project.tracks) {
@@ -295,6 +296,10 @@ void Session::reloadAudioClips() {
             c = copy;
         }
     }
+    juce::String e;
+    auto& m = project.click;
+    if (m.accentFile != juce::File()) m.accentSample = loadAudio(m.accentFile, e);
+    if (m.beatFile != juce::File()) m.beatSample = loadAudio(m.beatFile, e);
     changed(false);
 }
 
@@ -439,6 +444,117 @@ juce::File Session::writeClipMidi(const Clip& c) const {
 
 // ---------------------------------------------------------------- transport / recording
 
+void Session::play() {
+    if (engine.isPlaying()) return;
+    const auto& m = project.click;
+    if (m.countInOnPlay && m.countInBars > 0) {
+        const double spb = engine.sampleRate() * 60.0 / project.bpm;
+        engine.startCountIn(static_cast<int64_t>(m.countInBars * project.beatsPerBar() * spb));
+    }
+    engine.play();
+}
+
+bool Session::setClickSample(bool accent, const juce::File& f, juce::String& error) {
+    std::shared_ptr<const AudioData> d;
+    if (f != juce::File()) {
+        d = loadAudio(f, error);
+        if (!d) return false;
+        if (d->audio.getNumSamples() > static_cast<int>(d->sampleRate * 2)) { error = "Click samples must be shorter than 2 seconds"; return false; }
+    }
+    (accent ? project.click.accentFile : project.click.beatFile) = f;
+    (accent ? project.click.accentSample : project.click.beatSample) = d;
+    changed();
+    return true;
+}
+
+Clip* Session::clipAt(int ti, int index) {
+    auto* t = track(ti);
+    if (!t || index < 0 || index >= static_cast<int>(t->clips.size())) return nullptr;
+    return const_cast<Clip*>(t->clips[static_cast<size_t>(index)].get());
+}
+
+int Session::insertClip(int ti, const Clip& c) {
+    auto* t = track(ti);
+    if (!t) return -1;
+    t->clips.push_back(std::make_shared<Clip>(c));
+    changed();
+    return static_cast<int>(t->clips.size()) - 1;
+}
+
+bool Session::splitClip(int ti, int index, double beat, bool cp) {
+    auto* t = track(ti);
+    if (!t || index < 0 || index >= static_cast<int>(t->clips.size())) return false;
+    const Clip c = *t->clips[static_cast<size_t>(index)];
+    if (beat <= c.start + 1e-6 || beat >= c.end() - 1e-6) return false;
+    if (cp) checkpoint("Split");
+    Clip a = c, b = c;
+    const double rel = beat - c.start;
+    a.length = rel;
+    b.start = beat;
+    b.length = c.length - rel;
+    if (c.kind == Clip::Kind::Audio) {
+        const double sec = rel * 60.0 / project.bpm;
+        a.lengthSec = sec;
+        a.fadeOutSec = 0;
+        b.offsetSec = c.offsetSec + sec;
+        b.lengthSec = c.lengthSec - sec;
+        b.fadeInSec = 0;
+    } else {
+        a.notes.clear();
+        b.notes.clear();
+        for (auto n : c.notes) {
+            if (n.start < rel) { n.length = std::min(n.length, rel - n.start); a.notes.push_back(n); }
+            else { n.start -= rel; b.notes.push_back(n); }
+        }
+    }
+    t->clips[static_cast<size_t>(index)] = std::make_shared<Clip>(a);
+    t->clips.insert(t->clips.begin() + index + 1, std::make_shared<Clip>(b));
+    t->runtime->needAllOff = true;
+    changed();
+    return true;
+}
+
+int Session::splitAll(double beat, bool selectedOnly) {
+    checkpoint("Split at playhead");
+    int count = 0;
+    for (int ti = 0; ti < static_cast<int>(project.tracks.size()); ++ti) {
+        if (selectedOnly && ti != selectedTrack) continue;
+        for (int ci = static_cast<int>(project.tracks[static_cast<size_t>(ti)].clips.size()) - 1; ci >= 0; --ci)
+            if (splitClip(ti, ci, beat, false)) ++count;
+    }
+    if (count == 0) undoStack.pop_back();
+    return count;
+}
+
+bool Session::glueClips(int ti, std::vector<int> idx, juce::String& error) {
+    auto* t = track(ti);
+    if (!t || idx.size() < 2) { error = "Select two or more clips on one track to glue"; return false; }
+    std::sort(idx.begin(), idx.end(), [&](int a, int b) { return t->clips[static_cast<size_t>(a)]->start < t->clips[static_cast<size_t>(b)]->start; });
+    Clip merged = *t->clips[static_cast<size_t>(idx[0])];
+    for (size_t k = 1; k < idx.size(); ++k) {
+        const auto& c = *t->clips[static_cast<size_t>(idx[k])];
+        if (c.kind != merged.kind) { error = "Audio and MIDI clips cannot be glued together"; return false; }
+        if (c.kind == Clip::Kind::Audio) {
+            const bool contiguous = c.file == merged.file && std::abs(c.offsetSec - (merged.offsetSec + merged.lengthSec)) < 1e-3 &&
+                                    std::abs(c.start - merged.end()) < 1e-3;
+            if (!contiguous) { error = "Only touching pieces of the same audio recording can be glued (split pieces)"; return false; }
+            merged.lengthSec += c.lengthSec;
+            merged.length = merged.lengthSec * project.bpm / 60.0;
+            merged.fadeOutSec = c.fadeOutSec;
+        } else {
+            const double shift = c.start - merged.start;
+            for (auto n : c.notes) { n.start += shift; merged.notes.push_back(n); }
+            merged.length = std::max(merged.end(), c.end()) - merged.start;
+        }
+    }
+    checkpoint("Glue");
+    std::sort(idx.rbegin(), idx.rend());
+    for (int i : idx) t->clips.erase(t->clips.begin() + i);
+    t->clips.push_back(std::make_shared<Clip>(merged));
+    changed();
+    return true;
+}
+
 void Session::stop() {
     juce::String err;
     if (engine.isRecording()) toggleRecord(err);
@@ -542,9 +658,14 @@ bool Session::toggleRecord(juce::String& error) {
         take->input = t.input;
         take->channels = chans;
         take->writer = std::make_unique<juce::AudioFormatWriter::ThreadedWriter>(w.release(), writerThread, 1 << 17);
+        take->peaks.assign(static_cast<size_t>(engine.sampleRate() * 3600 / DawEngine::AudioTake::kPeakBlock), 0.0f);  // up to 1 hour
         takes.push_back(std::move(take));
     }
     if (takes.empty() && !midi) { error = "Arm a track (R) to record"; return false; }
+    if (project.click.countInBars > 0 && !engine.isPlaying()) {
+        const double spb = engine.sampleRate() * 60.0 / project.bpm;
+        engine.startCountIn(static_cast<int64_t>(project.click.countInBars * project.beatsPerBar() * spb));
+    }
     engine.startRecording(std::move(takes), midi);
     sendChangeMessage();
     return true;
@@ -617,6 +738,21 @@ bool Session::saveAs(const juce::File& folder, juce::String& error) {
     set(root, "loopStart", project.loopStart);
     set(root, "loopEnd", project.loopEnd);
     set(root, "metronome", project.metronome);
+    {
+        const auto& m = project.click;
+        auto mv = obj();
+        set(mv, "gainDb", m.gainDb);
+        set(mv, "sound", m.sound);
+        set(mv, "accent", m.accent);
+        set(mv, "subdivision", m.subdivision);
+        set(mv, "onPlay", m.onPlay);
+        set(mv, "onRecord", m.onRecord);
+        set(mv, "countInBars", m.countInBars);
+        set(mv, "countInOnPlay", m.countInOnPlay);
+        set(mv, "accentFile", m.accentFile.getFullPathName());
+        set(mv, "beatFile", m.beatFile.getFullPathName());
+        set(root, "click", mv);
+    }
     set(root, "masterDb", project.masterDb);
     juce::Array<juce::var> master;
     for (const auto& d : project.masterInserts) master.add(deviceToVar(*d));
@@ -654,6 +790,7 @@ bool Session::saveAs(const juce::File& folder, juce::String& error) {
             set(cv, "start", cp->start);
             set(cv, "length", cp->length);
             set(cv, "colour", cp->colour.toString());
+            set(cv, "muted", cp->muted);
             if (cp->kind == Clip::Kind::Audio) {
                 // Audio lives in the project's Audio folder (copied there if it came from elsewhere).
                 auto f = cp->file;
@@ -670,6 +807,8 @@ bool Session::saveAs(const juce::File& folder, juce::String& error) {
                 set(cv, "offsetSec", cp->offsetSec);
                 set(cv, "lengthSec", cp->lengthSec);
                 set(cv, "gainDb", cp->gainDb);
+                set(cv, "fadeInSec", cp->fadeInSec);
+                set(cv, "fadeOutSec", cp->fadeOutSec);
             } else {
                 juce::Array<juce::var> notes;
                 for (const auto& n : cp->notes) notes.add(juce::Array<juce::var>{n.start, n.length, n.note, n.velocity, n.channel});
@@ -706,6 +845,20 @@ bool Session::open(const juce::File& given, juce::String& error) {
     project.loopStart = num(root, "loopStart", 0);
     project.loopEnd = num(root, "loopEnd", 16);
     project.metronome = flag(root, "metronome", false);
+    if (const auto& mv = root["click"]; mv.isObject()) {
+        auto& m = project.click;
+        m.gainDb = static_cast<float>(num(mv, "gainDb", -6));
+        m.sound = juce::jlimit(0, MetronomeSettings::kNumSounds - 1, static_cast<int>(num(mv, "sound", 0)));
+        m.accent = flag(mv, "accent", true);
+        m.subdivision = juce::jlimit(1, 4, static_cast<int>(num(mv, "subdivision", 1)));
+        m.onPlay = flag(mv, "onPlay", true);
+        m.onRecord = flag(mv, "onRecord", true);
+        m.countInBars = juce::jlimit(0, 8, static_cast<int>(num(mv, "countInBars", 0)));
+        m.countInOnPlay = flag(mv, "countInOnPlay", false);
+        juce::String e;
+        if (mv["accentFile"].toString().isNotEmpty()) { m.accentFile = juce::File(mv["accentFile"].toString()); m.accentSample = loadAudio(m.accentFile, e); }
+        if (mv["beatFile"].toString().isNotEmpty()) { m.beatFile = juce::File(mv["beatFile"].toString()); m.beatSample = loadAudio(m.beatFile, e); }
+    }
     project.masterDb = static_cast<float>(num(root, "masterDb", 0));
     juce::StringArray missing;
     auto noteMissing = [&](const std::shared_ptr<Device>& d) { if (d && d->missing.isNotEmpty()) missing.add(d->name + ": " + d->missing); };
@@ -746,11 +899,14 @@ bool Session::open(const juce::File& given, juce::String& error) {
                     c->start = num(cv, "start", 0);
                     c->length = num(cv, "length", 4);
                     c->colour = juce::Colour::fromString(cv["colour"].toString());
+                    c->muted = flag(cv, "muted", false);
                     if (c->kind == Clip::Kind::Audio) {
                         c->file = folder.getChildFile(cv["file"].toString());
                         c->offsetSec = num(cv, "offsetSec", 0);
                         c->lengthSec = num(cv, "lengthSec", 0);
                         c->gainDb = static_cast<float>(num(cv, "gainDb", 0));
+                        c->fadeInSec = num(cv, "fadeInSec", 0);
+                        c->fadeOutSec = num(cv, "fadeOutSec", 0);
                         juce::String err;
                         c->audio = loadAudio(c->file, err);
                         if (!c->audio) missing.add(err);

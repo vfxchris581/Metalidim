@@ -8,6 +8,7 @@
 #include "../src/Theme.h"
 #include "MainComponent.h"
 #include "Session.h"
+#include "StudioTools.h"
 
 using namespace daw;
 
@@ -248,6 +249,175 @@ void testEngine(PluginHost& host) {
     }
 }
 
+
+void testEditing(PluginHost& host) {
+    Session s(host, nullptr);
+    s.engine.prepareOffline(kRate, kBlock);
+    s.engine.setNonRealtime(true);
+    s.project.bpm = 120;
+    juce::String err;
+    // A ramp makes every sample position identifiable.
+    const auto wav = tempDir().getChildFile("ramp.wav");
+    {
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::AudioFormatWriter> w(fmt.createWriterFor(new juce::FileOutputStream(wav), kRate, 1, 24, {}, 0));
+        juce::AudioBuffer<float> b(1, 96000);
+        for (int i = 0; i < b.getNumSamples(); ++i) b.setSample(0, i, 0.1f + 0.8f * static_cast<float>(i) / 96000.0f);
+        w->writeFromAudioSampleBuffer(b, 0, b.getNumSamples());
+    }
+    const int at = s.addTrack(TrackType::Audio, "Ramp");
+    s.importAudio(at, wav, 0, err);
+    rewind(s);
+    const auto before = render(s, 2.0);
+    // Razor: split at beat 1.5 (0.75 s) - the audio must be identical across the cut.
+    CHECK(s.splitClip(at, 0, 1.5), "split audio clip");
+    CHECK(s.track(at)->clips.size() == 2 && std::abs(s.track(at)->clips[1]->offsetSec - 0.75) < 1e-9, "split pieces line up");
+    rewind(s);
+    auto after = render(s, 2.0);
+    float maxDiff = 0;
+    for (int i = 600; i < 95000; ++i) if (i < 35900 || i > 36100) maxDiff = std::max(maxDiff, std::abs(before.getSample(0, i) - after.getSample(0, i)));
+    for (int i = 600; i < 95000; ++i)
+        if ((i < 35900 || i > 36100) && std::abs(before.getSample(0, i) - after.getSample(0, i)) > 1e-3f) {
+            std::cout << "   first difference at " << i << ": " << before.getSample(0, i) << " vs " << after.getSample(0, i) << "\n";
+            break;
+        }
+    CHECK(maxDiff < 1e-4f, "split audio plays the same (" << maxDiff << ")");
+    std::vector<int> both{0, 1};
+    CHECK(s.glueClips(at, both, err) && s.track(at)->clips.size() == 1 && std::abs(s.track(at)->clips[0]->lengthSec - 2.0) < 1e-6, "glue joins the pieces " << err);
+    // Clip gain, mute and fades.
+    Clip c = *s.clipAt(at, 0);
+    c.gainDb = -6.0206f;
+    s.replaceClip(at, 0, c);
+    rewind(s);
+    after = render(s, 1.0);
+    CHECK(std::abs(after.getSample(0, 24000) - 0.5f * before.getSample(0, 24000)) < 2e-3f, "clip gain");
+    c.gainDb = 0;
+    c.muted = true;
+    s.replaceClip(at, 0, c);
+    rewind(s);
+    after = render(s, 1.0);
+    CHECK(after.getMagnitude(0, 0, after.getNumSamples()) < 1e-6f, "muted clip is silent");
+    c.muted = false;
+    c.fadeInSec = 1.0;
+    s.replaceClip(at, 0, c);
+    rewind(s);
+    after = render(s, 1.0);
+    CHECK(std::abs(after.getSample(0, 24000) - 0.5f * before.getSample(0, 24000)) < 3e-3f, "fade-in halfway is half level");
+    // MIDI split keeps notes on their side.
+    const int mt = s.addTrack(TrackType::Midi);
+    const int mc = s.addMidiClip(mt, 0, 4);
+    Clip m = *s.clipAt(mt, mc);
+    m.notes = {{0, 1, 60, 100, 1}, {1, 1, 62, 100, 1}, {2.5, 1, 64, 100, 1}};
+    s.replaceClip(mt, mc, m);
+    CHECK(s.splitClip(mt, mc, 2.0), "split MIDI clip");
+    CHECK(s.clipAt(mt, mc)->notes.size() == 2 && s.clipAt(mt, mc + 1)->notes.size() == 1 && std::abs(s.clipAt(mt, mc + 1)->notes[0].start - 0.5) < 1e-9,
+          "MIDI notes split between the clips");
+    const int splitCount = s.splitAll(0.5, false);
+    CHECK(splitCount == 2, "razor across all tracks (" << splitCount << ")");
+    s.undo();
+    CHECK(s.track(at)->clips.size() == 1, "undo the razor");
+
+    // Metronome: volume, sounds, custom samples and count-in.
+    s.deleteTrack(mt);
+    s.track(at)->mute = true;
+    s.project.metronome = true;
+    s.project.click.gainDb = 0;
+    s.changed();
+    rewind(s);
+    auto click0 = render(s, 1.0);
+    s.project.click.gainDb = -6.0206f;
+    s.changed();
+    rewind(s);
+    auto click6 = render(s, 1.0);
+    const float p0 = click0.getMagnitude(0, 0, click0.getNumSamples()), p6 = click6.getMagnitude(0, 0, click6.getNumSamples());
+    CHECK(p0 > 0.1f && std::abs(p6 / p0 - 0.5f) < 0.02f, "metronome volume (" << p0 << " / " << p6 << ")");
+    bool allSounds = true;
+    for (int snd = 0; snd < MetronomeSettings::Samples; ++snd) {
+        s.project.click.sound = snd;
+        s.changed();
+        rewind(s);
+        const auto b = render(s, 0.6);
+        allSounds = allSounds && b.getMagnitude(0, 0, b.getNumSamples()) > 0.02f;
+    }
+    CHECK(allSounds, "every built-in click sound plays");
+    const auto clickWav = tempDir().getChildFile("click.wav");
+    writeDc(clickWav, 0.3f, 2000);
+    CHECK(s.setClickSample(true, clickWav, err) && s.setClickSample(false, clickWav, err), "load click samples " << err);
+    s.project.click.sound = MetronomeSettings::Samples;
+    s.project.click.gainDb = 0;
+    s.changed();
+    rewind(s);
+    auto smp = render(s, 0.6);
+    CHECK(std::abs(smp.getSample(0, 100) - 0.3f) < 2e-3f, "custom click sample plays (" << smp.getSample(0, 100) << ")");
+    s.project.click.subdivision = 4;
+    s.project.click.sound = MetronomeSettings::Classic;
+    s.changed();
+    rewind(s);
+    auto sub = render(s, 0.5);  // one beat at 120 bpm: 4 clicks
+    int onsets = 0;
+    for (int i = 1; i < sub.getNumSamples(); ++i) if (std::abs(sub.getSample(0, i - 1)) < 1e-6f && std::abs(sub.getSample(0, i)) > 1e-6f) ++onsets;
+    CHECK(onsets >= 4, "16th-note subdivision (" << onsets << " clicks per beat)");
+    s.project.click.subdivision = 1;
+
+    // Count-in before recording: 1 bar, not recorded; live waveform peaks while recording.
+    s.project.metronome = false;
+    s.project.click.countInBars = 1;
+    s.track(at)->mute = false;
+    s.track(at)->arm = true;
+    s.changed();
+    s.engine.stop();
+    s.engine.stop();
+    s.engine.locate(8);
+    s.engine.setNonRealtime(false);
+    CHECK(s.toggleRecord(err), "record with count-in " << err);
+    std::vector<float> inL(kBlock, 0.5f), oL(kBlock), oR(kBlock);
+    const float* in[2] = {inL.data(), inL.data()};
+    float* outp[2] = {oL.data(), oR.data()};
+    juce::AudioIODeviceCallbackContext ctx;
+    const int countBlocks = static_cast<int>(std::ceil(4.0 * 0.5 * kRate / kBlock));  // one 4/4 bar at 120 bpm
+    bool countInClicks = false;
+    for (int b = 0; b < countBlocks + 30; ++b) {
+        s.engine.audioDeviceIOCallbackWithContext(in, 2, outp, 2, kBlock, ctx);
+        if (b < countBlocks - 1) countInClicks = countInClicks || std::abs(oL[0]) > 0 || juce::FloatVectorOperations::findMaximum(oL.data(), kBlock) > 0.05f;
+    }
+    auto live = s.engine.liveTakes();
+    const int peaks = live && !live->empty() ? live->front()->numPeaks.load() : 0;
+    CHECK(peaks > 50 && live->front()->peaks[10] > 0.49f, "live waveform peaks while recording (" << peaks << ")");
+    CHECK(countInClicks, "count-in plays the metronome");
+    s.toggleRecord(err);
+    const auto& take = *s.track(at)->clips.back();
+    const double expected = (countBlocks + 30) * kBlock / kRate - 2.0;  // minus the 2 s count-in bar
+    CHECK(std::abs(take.start - 8.0) < 1e-6 && std::abs(take.lengthSec - expected) < kBlock / kRate + 1e-6,
+          "count-in is not recorded; take starts at the record position (" << take.start << ", " << take.lengthSec << " s)");
+    s.engine.setNonRealtime(true);
+}
+
+void testTuner() {
+    // YIN on decimated audio (as the tuner does): guitar and bass notes with harmonics.
+    const double sr = kRate / 2;
+    bool ok = true;
+    for (double f : {30.87, 41.20, 55.0, 82.41, 110.0, 146.83, 196.0, 329.63, 659.25}) {
+        std::vector<float> x(3072);
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double t = static_cast<double>(i) / sr;
+            x[i] = static_cast<float>(0.5 * std::sin(2 * juce::MathConstants<double>::pi * f * t) + 0.3 * std::sin(4 * juce::MathConstants<double>::pi * f * t) +
+                                      0.15 * std::sin(6 * juce::MathConstants<double>::pi * f * t));
+        }
+        const double got = detectPitch(x.data(), static_cast<int>(x.size()), sr, 25.0, 1200.0);
+        const double centsOff = got > 0 ? 1200 * std::log2(got / f) : 999;
+        if (std::abs(centsOff) > 2) { ok = false; std::cout << "   tuner " << f << " Hz -> " << got << " (" << centsOff << " cents)\n"; }
+    }
+    CHECK(ok, "tuner detects B0 to E5 within 2 cents");
+    CHECK(tunerInstruments().size() >= 5 && tunerInstruments()[3].tunings[0].notes.front() == 28, "guitar and bass tunings");
+}
+
+void testCrashScan(PluginHost& host, const juce::File& plugin) {
+    juce::String err;
+    const bool ok = host.scanFile(plugin, err);
+    CHECK(!ok, "a plug-in that crashes while scanning is rejected, and the app keeps running");
+    CHECK(host.known.getBlacklistedFiles().contains(plugin.getFullPathName()), "the crashing plug-in is put on the failed list");
+}
+
 void testVst3(PluginHost& host, const juce::File& plugin) {
     juce::String err;
     CHECK(plugin.exists(), "VST3 under test exists: " << plugin.getFullPathName());
@@ -368,6 +538,49 @@ void screenshots(PluginHost& host, const juce::File& dir) {
     mc.showPageForTest(2);
     shot("studio_generator.png");
     mc.showPageForTest(0);
+    auto windowShot = [&](int which, const juce::String& name, int w, int h) {
+        mc.popOutForTest(which);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+        if (auto* wc = mc.toolWindowContent(which)) {
+            wc->setSize(w, h);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+            auto img = wc->createComponentSnapshot(wc->getLocalBounds());
+            juce::FileOutputStream fo(dir.getChildFile(name));
+            if (fo.openedOk()) { fo.setPosition(0); fo.truncate(); juce::PNGImageFormat().writeImageToStream(img, fo); }
+            CHECK(img.isValid(), "window " << name);
+        } else {
+            CHECK(false, "window " << name << " opened");
+        }
+    };
+    windowShot(3, "studio_tuner.png", 760, 400);
+    windowShot(4, "studio_metronome.png", 640, 470);
+    windowShot(0, "studio_mixer_window.png", 1400, 820);
+    mc.openClipForTest(bass, ci);
+    windowShot(1, "studio_notes_window.png", 1500, 860);
+    // Recording with the live waveform.
+    {
+        s.track(1)->arm = true;
+        s.project.click.countInBars = 0;
+        s.changed();
+        s.engine.prepareOffline(kRate, kBlock);
+        s.engine.stop();
+        s.engine.stop();
+        s.engine.locate(16);
+        juce::String e2;
+        s.toggleRecord(e2);
+        std::vector<float> inL(kBlock), oL(kBlock), oR(kBlock);
+        const float* in[2] = {inL.data(), inL.data()};
+        float* outp[2] = {oL.data(), oR.data()};
+        juce::AudioIODeviceCallbackContext ctx;
+        juce::Random rnd(5);
+        for (int b = 0; b < 600; ++b) {
+            const double env = 0.2 + 0.7 * std::abs(std::sin(b * 0.09));
+            for (int i = 0; i < kBlock; ++i) inL[static_cast<size_t>(i)] = static_cast<float>(env * std::sin((b * kBlock + i) * 0.03) * (0.7 + 0.3 * rnd.nextFloat()));
+            s.engine.audioDeviceIOCallbackWithContext(in, 2, outp, 2, kBlock, ctx);
+        }
+        shot("studio_recording.png");
+        s.toggleRecord(e2);
+    }
     juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
 }
 }  // namespace
@@ -378,9 +591,12 @@ int runSelfTest(const juce::StringArray& args) {
     tempDir().deleteRecursively();
     tempDir().createDirectory();
     testEngine(*host);
+    testEditing(*host);
+    testTuner();
     const int at = args.indexOf("--self-test");
     for (int i = at + 1; i < args.size(); ++i) {
         const auto a = args[i].unquoted();
+        if (a == "--crash-plugin" && i + 1 < args.size()) { testCrashScan(*host, juce::File::getCurrentWorkingDirectory().getChildFile(args[++i].unquoted())); continue; }
         if (a == "--screenshots" && i + 1 < args.size()) { screenshots(*host, juce::File::getCurrentWorkingDirectory().getChildFile(args[++i].unquoted())); continue; }
         if (a.endsWithIgnoreCase(".vst3")) testVst3(*host, juce::File::getCurrentWorkingDirectory().getChildFile(a));
     }

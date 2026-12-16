@@ -6,6 +6,54 @@
 
 namespace daw {
 
+namespace {
+// Scans each plug-in in a separate process (this executable with --scan-plugin), so a plug-in
+// that crashes or hangs while loading (unlicensed or broken plug-ins often do) cannot take the
+// application down. Such plug-ins end up in the Plugin Manager's failed list.
+class OutOfProcessScanner : public juce::KnownPluginList::CustomScanner {
+public:
+    bool findPluginTypesFor(juce::AudioPluginFormat& format, juce::OwnedArray<juce::PluginDescription>& result, const juce::String& id) override {
+        const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+        const auto out = juce::File::createTempFile(".xml");
+        juce::ChildProcess child;
+        if (!child.start(juce::StringArray{exe.getFullPathName(), "--scan-plugin", format.getName(), id, out.getFullPathName()}, 0)) return false;
+        const auto deadline = juce::Time::getMillisecondCounter() + 90000;  // a plug-in that hangs for 90 s is treated as failed
+        while (child.isRunning()) {
+            if (shouldExit() || juce::Time::getMillisecondCounter() > deadline) { child.kill(); out.deleteFile(); return false; }
+            child.waitForProcessToFinish(100);
+        }
+        const bool ok = child.getExitCode() == 0;
+        if (ok) {
+            if (auto xml = juce::parseXML(out))
+                for (auto* e : xml->getChildIterator()) {
+                    auto d = std::make_unique<juce::PluginDescription>();
+                    if (d->loadFromXml(*e)) result.add(d.release());
+                }
+        }
+        out.deleteFile();
+        return ok;
+    }
+};
+}  // namespace
+
+int runPluginScanChild(const juce::StringArray& args) {
+    // Metalidim --scan-plugin <format> <file or identifier> <output.xml>
+    const int at = args.indexOf("--scan-plugin");
+    if (at < 0 || at + 3 >= args.size()) return 2;
+    juce::AudioPluginFormatManager fm;
+    fm.addDefaultFormats();
+    for (int i = 0; i < fm.getNumFormats(); ++i) {
+        auto* f = fm.getFormat(i);
+        if (f->getName() != args[at + 1].unquoted()) continue;
+        juce::OwnedArray<juce::PluginDescription> found;
+        f->findAllTypesForFile(found, args[at + 2].unquoted());
+        juce::XmlElement root("PLUGINS");
+        for (auto* d : found) root.addChildElement(d->createXml().release());
+        return root.writeTo(juce::File(args[at + 3].unquoted())) ? 0 : 3;
+    }
+    return 4;
+}
+
 PluginHost::PluginHost() {
     formats.addDefaultFormats();
     juce::PropertiesFile::Options o;
@@ -15,6 +63,7 @@ PluginHost::PluginHost() {
     settings = std::make_unique<juce::PropertiesFile>(settingsDir().getChildFile("Metalidim.settings"), o);
     loadList();
     known.addChangeListener(this);
+    known.setCustomScanner(std::make_unique<OutOfProcessScanner>());
 }
 
 PluginHost::~PluginHost() { known.removeChangeListener(this); }
@@ -48,8 +97,12 @@ bool PluginHost::scanFile(const juce::File& f, juce::String& error) {
         auto* fmt = formats.getFormat(i);
         if (!fmt->fileMightContainThisPluginType(f.getFullPathName())) continue;
         juce::OwnedArray<juce::PluginDescription> found;
-        known.scanAndAddFile(f.getFullPathName(), true, found, *fmt);
+        known.scanAndAddFile(f.getFullPathName(), false, found, *fmt);
         if (!found.isEmpty()) { saveList(); return true; }
+        known.addToBlacklist(f.getFullPathName());  // crashed or contained nothing: skip it in future scans
+        saveList();
+        error = f.getFileName() + " could not be loaded (it crashed, hung or is not a working VST3 plug-in)";
+        return false;
     }
     error = "No VST3 plugin found in " + f.getFullPathName();
     return false;

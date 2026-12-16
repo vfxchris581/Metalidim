@@ -55,11 +55,18 @@ public:
     void replaceClip(int track, int index, const Clip& c);
     void deleteClip(int track, int index);
     int convertGeneratorToMidi(int track, juce::String& error);  // returns the new MIDI track
+    // Editing (each takes its own undo step unless noted).
+    bool splitClip(int track, int index, double beat, bool takeCheckpoint = true);
+    int splitAll(double beat, bool selectedTrackOnly);           // razor across tracks; returns clips split
+    bool glueClips(int track, std::vector<int> indices, juce::String& error);
+    int insertClip(int track, const Clip& c);                    // no checkpoint
+    Clip* clipAt(int track, int index);
     juce::File writeClipMidi(const Clip& c) const;              // temporary .mid for drag-out
     std::shared_ptr<const AudioData> loadAudio(const juce::File& f, juce::String& error);
 
     // Transport.
-    void play() { engine.play(); }
+    void play();
+    bool setClickSample(bool accent, const juce::File& f, juce::String& error);
     void stop();
     bool toggleRecord(juce::String& error);
     bool isRecording() const { return engine.isRecording(); }
